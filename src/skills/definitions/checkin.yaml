@@ -1,0 +1,41 @@
+# 活动类型: 签到
+skill: "签到"
+aliases: ["签到", "每日签到", "7日签到", "月签到", "checkin"]
+
+fields:
+  - name: "activity.name"
+    required: true
+    type: "string"
+    ask: "活动名称是什么？"
+
+  - name: "time.start"
+    required: true
+    type: "datetime"
+    ask: "签到活动开始时间？"
+
+  - name: "time.end"
+    required: true
+    type: "datetime"
+    ask: "签到活动结束时间？"
+
+  - name: "checkin.duration_days"
+    required: true
+    type: "integer"
+    ask: "签到周期是几天？（7天/14天/30天）"
+
+  - name: "checkin.rewards"
+    required: true
+    type: "reward_list"
+    ask: "每天的签到奖励是什么？是否有累计奖励？"
+
+  - name: "checkin.allow_补签"
+    required: true
+    type: "boolean"
+    ask: "是否允许补签？补签有无次数限制或费用？"
+    pitfall: "历史问题: 未明确补签规则导致玩家投诉"
+
+  - name: "checkin.reset_rule"
+    required: false
+    type: "enum"
+    options: ["自然月重置", "活动结束重置", "不重置"]
+    ask: "签到进度何时重置？"

@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(poetry add:*)",
+      "Bash(poetry --version)",
+      "Bash(poetry lock --no-update)",
+      "Bash(poetry install --no-root)",
+      "Bash(poetry run:*)",
+      "Bash(poetry remove:*)",
+      "Bash(openspec:*)"
+    ]
+  }
+}

@@ -1,0 +1,38 @@
+# 策划需求结构化助手配置
+
+# AI 配置
+ai:
+  provider: "qwen"
+  providers:
+    qwen:
+      api_key: "${QWEN_API_KEY}"
+      model: "qwen3.5-flash"
+      base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    anthropic:
+      api_key: "${ANTHROPIC_API_KEY}"
+      model: "claude-sonnet-4-6@default"
+      base_url: "https://aicoding.dobest.com"
+
+# 向量数据库
+vector_store:
+  type: "chroma"                    # Phase 1: chromadb
+  persist_dir: "data/chroma"        # 持久化目录
+  collection: "planning_docs"       # 集合名
+  embedding_model: "default"        # ChromaDB 内置 embedding
+
+# Confluence 数据源
+confluence:
+  base_url: "${CONFLUENCE_BASE_URL}"
+  token: "${CONFLUENCE_TOKEN}"
+  space_key: ""                     # 策划案所在空间
+  chunk_strategy: "activity"        # 按活动粒度切分
+
+# 结构化引擎
+structuring:
+  max_rounds: 5                     # 最大对话轮数
+  confidence_threshold: 0.8         # 字段提取置信度阈值
+
+# 检索配置
+retrieval:
+  top_k: 3                         # 返回最相似的 K 个历史案例
+  min_similarity: 0.6              # 最低相似度阈值

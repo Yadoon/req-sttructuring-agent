@@ -1,0 +1,48 @@
+# 活动类型: 礼包
+skill: "礼包"
+aliases: ["礼包", "限时礼包", "节日礼包", "周年礼包", "gift_pack"]
+
+fields:
+  - name: "activity.name"
+    required: true
+    type: "string"
+    ask: "活动名称是什么？"
+
+  - name: "time.start"
+    required: true
+    type: "datetime"
+    ask: "开售时间是？需要精确到小时，比如4月10日中午12点"
+    pitfall: "历史事故: '周五12点'未区分中午/凌晨，导致测试时间错误"
+
+  - name: "time.end"
+    required: true
+    type: "datetime"
+    ask: "下架时间是？"
+    pitfall: "未设结束时间导致活动无法自动下线"
+
+  - name: "purchase.limit_per_user"
+    required: true
+    type: "integer"
+    ask: "每人限购几次？不限填0"
+    pitfall: "历史事故: 未设限购导致礼包超卖"
+
+  - name: "purchase.price"
+    required: true
+    type: "price"
+    ask: "售价多少？什么货币（元宝/人民币/钻石）？"
+
+  - name: "content.items"
+    required: true
+    type: "item_list"
+    ask: "礼包包含哪些物品和数量？"
+
+  - name: "target.user_filter"
+    required: false
+    type: "string"
+    default: "all"
+    ask: "所有玩家都能买，还是有条件限制（如VIP等级、新用户等）？"
+
+  - name: "display.position"
+    required: false
+    type: "string"
+    ask: "在哪里展示？（商城首页/弹窗/活动页）"
