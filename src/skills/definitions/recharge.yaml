@@ -1,42 +1,52 @@
-# 活动类型: 充值活动
-skill: "充值活动"
-aliases: ["充值", "充值返利", "首充", "累充", "recharge"]
-
+skill: 充值活动
+meta:
+  version: '1.0'
+  created_at: '2026-04-10T15:41:57.864324'
+  updated_at: '2026-04-10T15:41:57.864324'
+  model: ''
+  source_corpus: []
+  incremental: []
+aliases:
+- 充值
+- 充值返利
+- 首充
+- 累充
+- recharge
 fields:
-  - name: "activity.name"
-    required: true
-    type: "string"
-    ask: "活动名称是什么？"
-
-  - name: "time.start"
-    required: true
-    type: "datetime"
-    ask: "活动开始时间？需要精确到小时"
-
-  - name: "time.end"
-    required: true
-    type: "datetime"
-    ask: "活动结束时间？"
-
-  - name: "recharge.thresholds"
-    required: true
-    type: "threshold_list"
-    ask: "充值档位和对应奖励是什么？（如充100送XX，充200送XX）"
-
-  - name: "recharge.type"
-    required: true
-    type: "enum"
-    options: ["单笔满", "累计满", "首充"]
-    ask: "充值类型是单笔满、累计满还是首充？"
-
-  - name: "reward.claim_method"
-    required: true
-    type: "enum"
-    options: ["自动发放", "手动领取", "邮件发放"]
-    ask: "奖励如何发放？自动/手动领取/邮件？"
-
-  - name: "target.user_filter"
-    required: false
-    type: "string"
-    default: "all"
-    ask: "面向所有玩家还是有条件限制？"
+- name: activity.name
+  required: true
+  type: string
+  ask: 活动名称是什么？
+- name: time.start
+  required: true
+  type: datetime
+  ask: 活动开始时间？需要精确到小时
+- name: time.end
+  required: true
+  type: datetime
+  ask: 活动结束时间？
+- name: recharge.thresholds
+  required: true
+  type: threshold_list
+  ask: 充值档位和对应奖励是什么？（如充100送XX，充200送XX）
+- name: recharge.type
+  required: true
+  type: enum
+  options:
+  - 单笔满
+  - 累计满
+  - 首充
+  ask: 充值类型是单笔满、累计满还是首充？
+- name: reward.claim_method
+  required: true
+  type: enum
+  options:
+  - 自动发放
+  - 手动领取
+  - 邮件发放
+  ask: 奖励如何发放？自动/手动领取/邮件？
+- name: target.user_filter
+  required: false
+  type: string
+  default: all
+  ask: 面向所有玩家还是有条件限制？

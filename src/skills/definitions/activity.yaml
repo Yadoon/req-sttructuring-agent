@@ -1,0 +1,195 @@
+# 活动类型: 通用活动
+skill: "活动"
+alias: ["活动", "运营活动", "周期性活动"]
+
+# === 训练元数据 ===
+meta:
+  version: "1.0"
+  created_at: "2026-04-10"
+  source_corpus:
+    - name: "超级星期五.md"
+      path: "nature_req/超级星期五.md"
+      type: "周期性活动"
+    - name: "青梅季活动.md"
+      path: "nature_req/青梅季活动.md"
+      type: "阵营对战"
+    - name: "在线礼包.md"
+      path: "nature_req/在线礼包.md"
+      type: "触发类活动"
+  # 增量更新时记录新增的语料
+  incremental: []
+
+# 基于真实策划案归纳的字段
+fields:
+  # === 基础信息 ===
+  - name: "activity.name"
+    required: true
+    type: "string"
+    ask: "活动名称是什么？"
+
+  - name: "activity.id"
+    required: false
+    type: "string"
+    ask: "活动ID是什么？（用于配置关联）"
+
+  - name: "activity.version"
+    required: false
+    type: "string"
+    ask: "活动版本？如 1.0, 2.0"
+
+  # === 时间信息 ===
+  - name: "time.start"
+    required: true
+    type: "datetime"
+    ask: "活动开始时间？精确到小时，如 4月10日12点"
+    pitfall: "'周五12点'未区分中午/凌晨，导致测试时间错误"
+
+  - name: "time.end"
+    required: true
+    type: "datetime"
+    ask: "活动结束时间？"
+    pitfall: "未设结束时间导致活动无法自动下线"
+
+  - name: "time.daily_settle"
+    required: false
+    type: "time"
+    ask: "每日结算时间？（如每日4点结算）"
+
+  - name: "time.trigger_range"
+    required: false
+    type: "string"
+    ask: "指定时间段才触发？（如每周五至周日）"
+
+  # === 触发条件 ===
+  - name: "trigger.level_range"
+    required: false
+    type: "range"
+    ask: "触发等级区间？如 1-30级"
+
+  - name: "trigger.rank_range"
+    required: false
+    type: "range"
+    ask: "触发段位区间？如 先锋-传奇"
+
+  - name: "trigger.title_range"
+    required: false
+    type: "range"
+    ask: "触发爵位区间？"
+
+  - name: "trigger.login_days"
+    required: false
+    type: "integer"
+    ask: "X天内累计登录Y天才能触发？"
+
+  - name: "trigger.condition"
+    required: false
+    type: "string"
+    ask: "其他触发条件？（如首次进入、已完成某任务）"
+
+  # === 奖励配置 ===
+  - name: "reward.items"
+    required: true
+    type: "item_list"
+    ask: "奖励道具是什么？包含哪些物品和数量？"
+
+  - name: "reward.count"
+    required: false
+    type: "integer"
+    ask: "奖励数量？"
+
+  - name: "reward.condition"
+    required: false
+    type: "string"
+    ask: "领取条件？（如累计积分、段位排名、个人/阵营排名）"
+
+  - name: "reward.delivery"
+    required: false
+    type: "string"
+    default: "direct"
+    ask: "奖励发放方式？直接到账/邮件发放"
+
+  - name: "reward.daily_limit"
+    required: false
+    type: "integer"
+    ask: "每日奖励上限？"
+
+  - name: "reward.total_limit"
+    required: false
+    type: "integer"
+    ask: "活动期间奖励上限？"
+
+  # === 用户限制 ===
+  - name: "limit.per_user"
+    required: false
+    type: "integer"
+    ask: "每人限购/限领几次？填0为不限"
+    pitfall: "未设限购导致超卖/超领"
+
+  - name: "limit.target"
+    required: false
+    type: "string"
+    ask: "目标用户群体？（如全体玩家、VIP、新用户、特定阵营）"
+
+  - name: "limit.vip_level"
+    required: false
+    type: "integer"
+    ask: "VIP几以上才能参与？"
+
+  # === 界面入口 ===
+  - name: "entry.position"
+    required: false
+    type: "string"
+    ask: "入口位置？（如特惠、大厅、模式房间）"
+
+  - name: "entry.form"
+    required: false
+    type: "string"
+    ask: "入口形式？（弹窗、按钮、红点提示）"
+
+  - name: "entry.priority"
+    required: false
+    type: "integer"
+    ask: "入口显示优先级？同时存在多入口时优先显示哪个"
+
+  # === 特殊规则 ===
+  - name: "rule.protect"
+    required: false
+    type: "string"
+    ask: "保护机制？（如排位不掉星、失败不掉落）"
+
+  - name: "rule.buff"
+    required: false
+    type: "string"
+    ask: "增益效果？（如士气加成、经验加成、手气卡加成）"
+
+  - name: "rule.free"
+    required: false
+    type: "string"
+    ask: "免费次数？（如每日几次免费）"
+
+  - name: "rule.exclude"
+    required: false
+    type: "string"
+    ask: "不适用情况？（如逃跑/托管不触发、已有试用卡不受影响）"
+
+  # === 数据埋点 ===
+  - name: "log.events"
+    required: false
+    type: "string"
+    ask: "需要记录哪些事件？"
+
+  - name: "log.fields"
+    required: false
+    type: "string"
+    ask: "需要记录哪些字段？（玩家ID、时间、积分、奖励等）"
+
+  # === 美术/资源 ===
+  - name: "art.ui"
+    required: false
+    type: "string"
+    ask: "UI 资源需要哪些？蓝湖链接？"
+
+  - name: "art.effect"
+    required: false
+    type: "string"
+    ask: "特效需求？"

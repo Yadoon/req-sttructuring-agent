@@ -36,3 +36,10 @@ structuring:
 retrieval:
   top_k: 3                         # 返回最相似的 K 个历史案例
   min_similarity: 0.6              # 最低相似度阈值
+
+# Skill 增量更新配置
+skill_update:
+  default_model: "qwen3.5-flash"   # 默认 LLM 模型
+  default_dry_run: false            # 默认是否 dry-run
+  max_corpus_length: 3000           # 语料截断长度
+  llm_retry_count: 1                # LLM 失败重试次数
