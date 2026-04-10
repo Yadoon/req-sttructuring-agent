@@ -2,6 +2,8 @@
 
 from loguru import logger
 
+from structuring.prompt import build_extraction_prompt, build_refine_prompt
+
 
 class StructuringEngine:
     """
@@ -63,11 +65,60 @@ class StructuringEngine:
             "status": status,
         }
 
+    def refine(self, user_input: str, skill_name: str, extracted_so_far: dict) -> dict:
+        """
+        接收策划补充回答，更新已提取字段，重新检测缺失。
+
+        Args:
+            user_input: 策划的补充回答
+            skill_name: 当前 skill 名称
+            extracted_so_far: 已提取的字段
+
+        Returns:
+            同 process() 返回格式
+        """
+        skill = self._skills._skills.get(skill_name)
+        if not skill:
+            return {
+                "matched_skills": [skill_name],
+                "status": "error",
+                "message": f"Skill '{skill_name}' 不存在",
+            }
+
+        missing = self._skills.get_missing_fields(skill_name, extracted_so_far)
+
+        # 构建 refine prompt
+        messages = build_refine_prompt(user_input, skill, extracted_so_far, missing)
+
+        # AI 提取
+        new_fields = self._ai.extract_json(messages)
+
+        # 合并字段（新提取的覆盖旧值，但保留旧的非 null 值）
+        merged = {**extracted_so_far}
+        for k, v in new_fields.items():
+            if v is not None:
+                merged[k] = v
+
+        # 重新检测缺失
+        missing = self._skills.get_missing_fields(skill_name, merged)
+        status = "complete" if not missing else "need_more_info"
+
+        logger.info(f"refine 完成: 已提取 {len(merged)} 字段, 缺失 {len(missing)} 字段")
+
+        return {
+            "matched_skills": [skill_name],
+            "extracted_fields": merged,
+            "missing_fields": missing,
+            "similar_cases": [],
+            "structured_card": merged if status == "complete" else None,
+            "status": status,
+        }
+
     def _extract_fields(
         self, text: str, skill: dict, similar_cases: list[dict]
     ) -> dict:
         """调用 AI 从自然语言中提取结构化字段"""
-        # TODO: 构建 prompt + 调用 AI
-        # 包含: skill schema 定义 + 历史案例参考 + 用户输入
-        logger.debug("AI 结构化提取 (待实现)")
-        return {}
+        messages = build_extraction_prompt(text, skill, similar_cases)
+        extracted = self._ai.extract_json(messages)
+        logger.info(f"AI 提取到 {len(extracted)} 个字段")
+        return extracted

@@ -65,7 +65,10 @@ class SkillManager:
         missing = []
         for field in required:
             field_name = field["name"]
-            # 支持嵌套字段 "time.start"
+            # 先检查扁平 key（如 "time.start"）
+            if field_name in extracted and extracted[field_name] is not None:
+                continue
+            # 再检查嵌套路径（如 {"time": {"start": ...}}）
             parts = field_name.split(".")
             val = extracted
             for p in parts:
