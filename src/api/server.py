@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from uuid import uuid4
 
 import yaml
 from dotenv import load_dotenv
@@ -13,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from api.conversation_structured import StructuredConversation
 from ingestion.indexer import create_client, get_collection
 from retrieval import Retriever
 from skills import SkillManager
@@ -54,11 +56,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+session_store: dict[str, StructuredConversation] = {}
+
 
 class AnalyzeRequest(BaseModel):
     text: str
     skill_name: str | None = None
     extracted_so_far: dict = Field(default_factory=dict)
+
+
+class SessionCreateRequest(BaseModel):
+    text: str
+    skill_name: str | None = None
+
+
+class SessionMessageRequest(BaseModel):
+    text: str
 
 
 class FieldInfo(BaseModel):
@@ -88,6 +101,24 @@ class StructuredAnalyzeResponse(BaseModel):
     document: RequirementDocument | None = None
     extraction: ExtractionResult | None = None
     message: str | None = None
+
+
+class SessionResponse(BaseModel):
+    session_id: str
+    status: str
+    skill_name: str | None = None
+    round: int = 0
+    message: str | None = None
+    document: RequirementDocument | None = None
+    extraction: ExtractionResult | None = None
+    question_plan: dict | None = None
+    history: list[dict] = Field(default_factory=list)
+    similar_cases: list[dict] = Field(default_factory=list)
+
+
+class SessionCloseResponse(BaseModel):
+    session_id: str
+    status: str
 
 
 @app.get("/health")
@@ -165,3 +196,58 @@ def analyze_structured(req: AnalyzeRequest):
     except Exception as e:
         logger.error(f"API structured analyze error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/sessions", response_model=SessionResponse)
+def create_session(req: SessionCreateRequest):
+    session_id = f"sess_{uuid4().hex[:12]}"
+    convo = StructuredConversation(engine, config.get("structuring", {}).get("max_rounds", 5))
+    session_store[session_id] = convo
+    payload = convo.handle_input(req.text)
+    return _session_response(session_id, payload, convo)
+
+
+@app.post("/sessions/{session_id}/messages", response_model=SessionResponse)
+def send_session_message(session_id: str, req: SessionMessageRequest):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    payload = convo.handle_input(req.text)
+    return _session_response(session_id, payload, convo)
+
+
+@app.get("/sessions/{session_id}", response_model=SessionResponse)
+def get_session(session_id: str):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    return SessionResponse(session_id=session_id, **_conversation_payload(convo))
+
+
+@app.post("/sessions/{session_id}/close", response_model=SessionCloseResponse)
+def close_session(session_id: str):
+    convo = session_store.pop(session_id, None)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    return SessionCloseResponse(session_id=session_id, status="closed")
+
+
+def _session_response(session_id: str, payload: dict, convo: StructuredConversation) -> SessionResponse:
+    data = _conversation_payload(convo)
+    data["status"] = payload.get("state").value if hasattr(payload.get("state"), "value") else str(payload.get("state"))
+    data["message"] = payload.get("message")
+    return SessionResponse(session_id=session_id, **data)
+
+
+def _conversation_payload(convo: StructuredConversation) -> dict:
+    return {
+        "status": convo.state.value,
+        "skill_name": getattr(convo, "_skill_name", None),
+        "round": convo.round,
+        "message": None,
+        "document": convo.document,
+        "extraction": convo.extraction,
+        "question_plan": convo.question_plan.model_dump() if convo.question_plan else None,
+        "history": list(getattr(convo, "_history", [])),
+        "similar_cases": list(getattr(convo, "_similar_cases", [])),
+    }
