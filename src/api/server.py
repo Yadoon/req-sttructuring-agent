@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from pydantic import BaseModel, Field
 
@@ -45,6 +46,13 @@ ai_client = LLMClient(config.get("ai", {}))
 engine = StructuringEngine(skill_manager, retriever, ai_client, config.get("structuring", {}))
 
 app = FastAPI(title="req-structuring-agent", version="0.2.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class AnalyzeRequest(BaseModel):
