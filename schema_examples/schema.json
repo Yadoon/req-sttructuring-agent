@@ -1,0 +1,34 @@
+{
+  "metadata": {
+    "project": "SuperFriday",
+    "version_stack": ["4.5.2", "4.5.2-1", "4.5.5"],
+    "platforms": ["Android", "iOS", "PC"]
+  },
+  "facts": {
+    "config_files": [
+      {
+        "name": "gs_superfriday.xml",
+        "params": ["model", "section", "min_score", "max_score"],
+        "source_ref": "3.1.2.1 4.5.2新增"
+      }
+    ]
+  },
+  "logic_backbone": {
+    "nodes": [
+      {
+        "id": "node_001",
+        "path": "排位赛 -> 限免标识显示",
+        "condition": "gs_superfriday.xml:active == true",
+        "action_sequence": [
+          {"cmd": "GET_UI_ELEMENT", "id": "top_banner"},
+          {"cmd": "ASSERT_STYLE", "color": "#FFD700", "text": "超级星期五"}
+        ],
+        "version_evolution": "4.5.5 Override 4.5.2 (节日限免 -> 超级星期五)"
+      }
+    ]
+  },
+  "auditor_report": {
+    "unhandled_scenarios": ["用户已拥有武将时的表现", "Lua与XML配置冲突时的优先级"],
+    "risk_assessment": "高 - 涉及多个模式的UI替换，容易导致旧资源残留"
+  }
+}

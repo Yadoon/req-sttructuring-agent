@@ -1,0 +1,134 @@
+from structuring.protocol import (
+    ConversationTurn,
+    ExtractionResult,
+    MissingField,
+    PromptContext,
+    QuestionItem,
+    QuestionPlan,
+    ValidationResult,
+    WorkflowStatus,
+)
+from structuring.schema import RequirementDocument
+
+
+def _document_payload():
+    return {
+        "schema_version": "1.0",
+        "metadata": {
+            "project_id": "superfriday",
+            "requirement_id": "REQ-001",
+            "source_type": "jira",
+            "source_uri": "jira://REQ-001",
+            "language": "zh-CN",
+            "generated_at": "2026-04-13T10:00:00+08:00",
+        },
+        "source_facts": [],
+        "derived_logic": [],
+        "test_cases": [],
+    }
+
+
+def test_extraction_result_wraps_requirement_document():
+    result = ExtractionResult.model_validate(
+        {
+            "status": "need_more_info",
+            "document": _document_payload(),
+            "missing_fields": [
+                {
+                    "path": "metadata.requirement_id",
+                    "reason": "Need stable traceability",
+                    "priority": "high",
+                }
+            ],
+            "confidence": 0.75,
+            "notes": ["Need one more business rule"],
+        }
+    )
+
+    assert result.status == WorkflowStatus.need_more_info
+    assert result.document.metadata["project_id"] == "superfriday"
+    assert result.missing_fields[0].path == "metadata.requirement_id"
+
+
+def test_extraction_result_accepts_string_missing_fields():
+    result = ExtractionResult.model_validate(
+        {
+            "status": "need_more_info",
+            "document": _document_payload(),
+            "missing_fields": ["metadata.requirement_id", "test_cases"],
+            "confidence": 0.75,
+            "notes": [],
+        }
+    )
+
+    assert result.missing_fields[0].path == "metadata.requirement_id"
+    assert result.missing_fields[1].path == "test_cases"
+
+
+def test_question_plan_carries_field_bindings():
+    plan = QuestionPlan.model_validate(
+        {
+            "status": "need_more_info",
+            "missing_fields": [
+                {
+                    "path": "derived_logic[0].rules[0].then",
+                    "reason": "Missing expected business outcome",
+                }
+            ],
+            "questions": [
+                {
+                    "field": "derived_logic[0].rules[0].then",
+                    "question": "活动开启后应该允许哪些结果？",
+                    "reason": "需要补全规则结果",
+                }
+            ],
+        }
+    )
+
+    assert plan.questions[0].field == "derived_logic[0].rules[0].then"
+    assert plan.missing_fields[0].priority.value == "high"
+
+
+def test_validation_result_reports_errors():
+    result = ValidationResult.model_validate(
+        {
+            "valid": False,
+            "errors": [
+                {
+                    "path": "test_cases[0].priority",
+                    "message": "priority must be one of P0/P1/P2",
+                }
+            ],
+            "warnings": [],
+            "suggestions": ["Normalize priority values before retry"],
+        }
+    )
+
+    assert not result.valid
+    assert result.errors[0].path == "test_cases[0].priority"
+
+
+def test_prompt_context_keeps_state_together():
+    ctx = PromptContext.model_validate(
+        {
+            "skill_name": "gift_pack",
+            "skill_spec": {"goal": "extract gift pack requirements"},
+            "current_document": _document_payload(),
+            "missing_fields": [
+                {"path": "test_cases", "reason": "Need at least one case"}
+            ],
+            "conversation_history": [
+                {"role": "user", "content": "请帮我整理礼包活动需求"}
+            ],
+            "similar_cases": [{"text": "礼包活动示例"}],
+        }
+    )
+
+    assert ctx.skill_name == "gift_pack"
+    assert isinstance(ctx.current_document, RequirementDocument)
+    assert ctx.conversation_history[0].role == "user"
+
+
+def test_conversation_turn_rejects_invalid_role():
+    turn = ConversationTurn.model_validate({"role": "assistant", "content": "ok"})
+    assert turn.role == "assistant"

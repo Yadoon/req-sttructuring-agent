@@ -1,33 +1,56 @@
-"""结构化提取 Prompt 构建 — 组装 Skill schema + 历史案例 + 用户输入"""
+"""Prompt builders for the structured requirement workflow."""
+
+from __future__ import annotations
 
 import json
-from loguru import logger
+
+from structuring.protocol import PromptContext
 
 
 def build_extraction_prompt(
+    context: PromptContext | str,
+    skill: dict | None = None,
+    similar_cases: list[dict] | None = None,
+) -> list[dict]:
+    if isinstance(context, str):
+        context = PromptContext(
+            skill_name=(skill or {}).get("skill", "unknown"),
+            skill_spec=skill or {},
+            current_document=None,
+            missing_fields=[],
+            conversation_history=[{"role": "user", "content": context}],
+            similar_cases=similar_cases or [],
+        )
+    return [
+        {"role": "system", "content": _build_extraction_system_prompt(context)},
+        {"role": "user", "content": _build_extraction_user_prompt(context)},
+    ]
+
+
+def build_question_plan_prompt(context: PromptContext) -> list[dict]:
+    return [
+        {"role": "system", "content": _build_question_plan_system_prompt(context)},
+        {"role": "user", "content": _build_question_plan_user_prompt(context)},
+    ]
+
+
+def build_validation_prompt(context: PromptContext, candidate_json: dict) -> list[dict]:
+    user = (
+        "请校验以下候选结果是否符合 schema 和当前 skill 约束。\n\n"
+        f"候选结果:\n```json\n{json.dumps(candidate_json, ensure_ascii=False, indent=2)}\n```"
+    )
+    return [
+        {"role": "system", "content": _build_validation_system_prompt(context)},
+        {"role": "user", "content": user},
+    ]
+
+
+def build_extraction_prompt_legacy(
     user_input: str,
     skill: dict,
     similar_cases: list[dict] | None = None,
 ) -> list[dict]:
-    """
-    构建结构化提取的 messages（OpenAI chat format）。
-
-    Args:
-        user_input: 策划的自然语言描述
-        skill: 匹配到的 Skill 定义（含 fields）
-        similar_cases: 检索到的历史案例
-
-    Returns:
-        [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}]
-    """
-    system = _build_system_prompt(skill, similar_cases)
-    user = _build_user_prompt(user_input, skill)
-
-    logger.debug(f"构建 prompt: skill={skill.get('skill')}, cases={len(similar_cases or [])}")
-    return [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
+    return build_extraction_prompt(user_input, skill=skill, similar_cases=similar_cases)
 
 
 def build_refine_prompt(
@@ -36,80 +59,171 @@ def build_refine_prompt(
     extracted_so_far: dict,
     missing_fields: list[dict],
 ) -> list[dict]:
-    """
-    构建补充信息的 prompt — 用于多轮对话场景。
-
-    Args:
-        user_input: 策划的补充回答
-        skill: Skill 定义
-        extracted_so_far: 已提取的字段
-        missing_fields: 还缺失的字段列表
-    """
-    system = (
-        "你是一个游戏策划需求结构化助手。\n"
-        "用户正在补充之前遗漏的信息。请根据用户的回答，更新已有字段并提取新字段。\n\n"
-        "已提取的字段:\n"
-        f"```json\n{json.dumps(extracted_so_far, ensure_ascii=False, indent=2)}\n```\n\n"
-        "仍缺失的字段:\n"
-        + "\n".join(f"- {f['name']}: {f.get('ask', '')}" for f in missing_fields)
-        + "\n\n"
-        "请输出完整的 JSON 结果（合并已有字段 + 新提取的字段），格式同之前。"
+    normalized_missing = [_normalize_missing_field(field) for field in missing_fields]
+    context = PromptContext(
+        skill_name=skill.get("skill", "unknown"),
+        skill_spec=skill,
+        current_document=None,
+        missing_fields=normalized_missing,
+        conversation_history=[{"role": "user", "content": user_input}],
+        similar_cases=[],
     )
-
-    user_msg = f"补充信息: {user_input}"
-
+    user = (
+        "你正在基于已抽取结果补全缺失字段。\n\n"
+        f"当前已抽取结果:\n```json\n{json.dumps(extracted_so_far, ensure_ascii=False, indent=2)}\n```\n"
+        f"缺失字段:\n```json\n{json.dumps(normalized_missing, ensure_ascii=False, indent=2)}\n```\n"
+        f"原始用户输入:\n{user_input}"
+    )
     return [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user_msg},
+        {"role": "system", "content": _build_refine_system_prompt(context)},
+        {"role": "user", "content": user},
     ]
 
 
-def _build_system_prompt(skill: dict, similar_cases: list[dict] | None) -> str:
-    """构建 system prompt"""
-    skill_name = skill.get("skill", "未知")
+def _build_extraction_system_prompt(context: PromptContext) -> str:
+    skill = context.skill_spec
+    target_schema = skill.get("target_schema", "RequirementDocument")
+    question_order = skill.get("question_order", [])
+    required_groups = skill.get("required_groups", [])
+    field_strategy = skill.get("field_strategy", {})
     fields = skill.get("fields", [])
 
-    # 字段 schema 描述
     schema_lines = []
-    for f in fields:
-        req = "必填" if f.get("required") else "选填"
-        line = f"  - {f['name']} ({f.get('type', 'string')}, {req}): {f.get('ask', '')}"
-        if f.get("pitfall"):
-            line += f"\n    ⚠️ {f['pitfall']}"
+    for field in fields:
+        req = "required" if field.get("required") else "optional"
+        line = f"- {field['name']} ({field.get('type', 'string')}, {req}): {field.get('ask', '')}"
+        if field.get("pitfall"):
+            line += f" | pitfall: {field['pitfall']}"
         schema_lines.append(line)
 
-    schema_text = "\n".join(schema_lines)
-
-    # 历史案例
-    case_text = ""
-    if similar_cases:
-        case_parts = []
-        for i, case in enumerate(similar_cases[:3], 1):
-            case_parts.append(f"案例{i}: {case.get('text', '')[:500]}")
-        case_text = (
-            "\n## 历史相似案例（仅供参考）\n\n"
-            + "\n\n".join(case_parts)
+    strategy_lines = []
+    for group, spec in field_strategy.items():
+        strategy_lines.append(
+            f"- {group}: required={spec.get('required', False)}, purpose={spec.get('purpose', '')}"
         )
 
+    mapping_note = (
+        "mapping_rule: a legacy field can contribute to SourceFact, DerivedLogic, and TestCase "
+        "with different roles; do not treat DerivedLogic as a replacement target."
+    )
+
     return (
-        f"你是三国杀项目的策划需求结构化助手。\n"
-        f"当前匹配的活动类型: {skill_name}\n\n"
-        f"## 需要提取的字段\n\n"
-        f"{schema_text}\n"
-        f"{case_text}\n\n"
-        f"## 输出要求\n\n"
-        f"1. 从用户描述中尽可能提取上述字段\n"
-        f"2. 输出纯 JSON，不要 markdown 包裹\n"
-        f"3. 无法确定的字段设为 null\n"
-        f"4. 字段名使用点号分隔的路径格式（如 time.start）作为 JSON key\n"
-        f"5. 日期时间统一为 ISO 格式（YYYY-MM-DDTHH:mm:ss）\n"
+        "你是结构化需求抽取器。\n"
+        "任务：从输入中抽取事实、逻辑和候选测试信息，严格遵守 schema。\n"
+        "不要编造信息，不确定的内容必须留空或进入 missing_fields。\n\n"
+        f"skill: {context.skill_name}\n"
+        f"target_schema: {target_schema}\n"
+        f"question_order: {question_order}\n"
+        f"required_groups: {required_groups}\n\n"
+        "skill 字段:\n"
+        + "\n".join(schema_lines)
+        + "\n\n"
+        "field_strategy:\n"
+        + "\n".join(strategy_lines)
+        + "\n"
+        + mapping_note
+        + "\n\n"
+        + _format_context_history(context)
+        + _format_similar_cases(context.similar_cases)
+        + "\n输出要求：只输出 JSON，不要解释。"
     )
 
 
-def _build_user_prompt(user_input: str, skill: dict) -> str:
-    """构建 user prompt"""
+def _build_extraction_user_prompt(context: PromptContext) -> str:
     return (
-        f"请从以下策划描述中提取结构化字段:\n\n"
-        f"{user_input}\n\n"
-        f"输出 JSON:"
+        "请基于以上 skill 和上下文，抽取为结构化结果。\n\n"
+        f"原始输入:\n{_latest_user_input(context)}"
     )
+
+
+def _build_question_plan_system_prompt(context: PromptContext) -> str:
+    skill = context.skill_spec
+    return (
+        "你是需求问询规划器。\n"
+        "任务：根据缺失字段生成 1 到 3 个最关键的问题。\n"
+        "问题要具体、可回答、且只问会影响结构化结果完整性的内容。\n"
+        "不要重复已知信息。\n\n"
+        f"skill: {context.skill_name}\n"
+        f"target_schema: {skill.get('target_schema', 'RequirementDocument')}\n"
+        f"question_order: {skill.get('question_order', [])}\n"
+        f"required_groups: {skill.get('required_groups', [])}\n\n"
+        "mapping_rule: prioritize missing facts first, then rule inputs, then test design inputs.\n\n"
+        "输出要求：只输出 JSON。"
+    )
+
+
+def _build_question_plan_user_prompt(context: PromptContext) -> str:
+    return (
+        "请根据当前缺失字段生成下一轮问询。\n\n"
+        f"当前缺失字段:\n```json\n{json.dumps([m.model_dump() for m in context.missing_fields], ensure_ascii=False, indent=2)}\n```"
+    )
+
+
+def _build_validation_system_prompt(context: PromptContext) -> str:
+    skill = context.skill_spec
+    return (
+        "你是结构化结果校验器。\n"
+        "检查字段类型、枚举、ID 格式、引用完整性、事实与逻辑的矛盾关系。\n"
+        "输出只允许 JSON。\n\n"
+        f"skill: {context.skill_name}\n"
+        f"target_schema: {skill.get('target_schema', 'RequirementDocument')}"
+    )
+
+
+def _build_refine_system_prompt(context: PromptContext) -> str:
+    skill = context.skill_spec
+    return (
+        "你是结构化需求补全器。\n"
+        "只补全当前缺失字段，保留已有值，不要重写整个文档。\n"
+        "如果仍然缺信息，继续返回缺失字段。\n\n"
+        f"required_groups: {skill.get('required_groups', [])}\n"
+        "mapping_rule: preserve SourceFact values; only derive DerivedLogic from grouped inputs."
+    )
+
+
+def _format_context_history(context: PromptContext) -> str:
+    if not context.conversation_history:
+        return ""
+    lines = ["历史对话:"]
+    for turn in context.conversation_history:
+        lines.append(f"- {turn.role}: {turn.content}")
+    return "\n".join(lines) + "\n"
+
+
+def _format_similar_cases(similar_cases: list[dict]) -> str:
+    if not similar_cases:
+        return ""
+    lines = ["相似案例:"]
+    for idx, case in enumerate(similar_cases[:3], 1):
+        lines.append(f"- case {idx}: {case.get('text', '')[:500]}")
+    return "\n".join(lines) + "\n"
+
+
+def _latest_user_input(context: PromptContext) -> str:
+    for turn in reversed(context.conversation_history):
+        if turn.role == "user":
+            return turn.content
+    return ""
+
+
+def _normalize_missing_field(field: dict) -> dict:
+    if "path" in field and "reason" in field:
+        return {
+            "path": field["path"],
+            "reason": field["reason"],
+            "priority": field.get("priority", "high"),
+        }
+
+    name = field.get("name", "unknown")
+    reason = field.get("ask") or field.get("pitfall") or "Missing required field"
+    priority = "high" if field.get("required", False) else "medium"
+    return {"path": name, "reason": reason, "priority": priority}
+
+
+__all__ = [
+    "build_extraction_prompt",
+    "build_extraction_prompt_legacy",
+    "build_question_plan_prompt",
+    "build_refine_prompt",
+    "build_validation_prompt",
+]

@@ -1,0 +1,78 @@
+schema_version: "1.0"
+target_schema: "RequirementDocument"
+question_order:
+  - metadata
+  - source_facts
+  - derived_logic
+  - test_cases
+skills:
+  activity:
+    aliases: ["活动", "activity"]
+    required_groups: ["activity", "time", "reward"]
+    field_strategy:
+      activity:
+        required: true
+        purpose: "identify the target activity and version"
+      time:
+        required: true
+        purpose: "bound the activation window"
+      reward:
+        required: true
+        purpose: "describe expected reward output"
+      limit:
+        required: false
+        purpose: "capture throttling and quota constraints"
+  checkin:
+    aliases: ["签到", "checkin"]
+    required_groups: ["activity", "time", "checkin"]
+    field_strategy:
+      activity:
+        required: true
+        purpose: "identify the check-in activity"
+      time:
+        required: true
+        purpose: "capture the schedule window"
+      checkin:
+        required: true
+        purpose: "capture duration and reward rules"
+      rule:
+        required: false
+        purpose: "capture special reset and exception logic"
+  gift_pack:
+    aliases: ["礼包", "gift_pack"]
+    required_groups: ["activity", "time", "purchase", "content"]
+    field_strategy:
+      activity:
+        required: true
+        purpose: "identify the gift pack activity"
+      time:
+        required: true
+        purpose: "bound the campaign duration"
+      purchase:
+        required: true
+        purpose: "capture purchase quota and pricing"
+      content:
+        required: true
+        purpose: "capture pack contents and quantities"
+      target:
+        required: false
+        purpose: "describe eligible user segment"
+  recharge:
+    aliases: ["充值", "recharge"]
+    required_groups: ["activity", "time", "recharge", "reward"]
+    field_strategy:
+      activity:
+        required: true
+        purpose: "identify the recharge campaign"
+      time:
+        required: true
+        purpose: "bound recharge window"
+      recharge:
+        required: true
+        purpose: "capture thresholds and recharge type"
+      reward:
+        required: true
+        purpose: "capture claim method and reward logic"
+      target:
+        required: false
+        purpose: "describe target user segment"
