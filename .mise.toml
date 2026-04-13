@@ -1,5 +1,5 @@
 [tools]
-python = "3.10"
+python = "3.11"
 
 [tasks.install]
 description = "安装项目依赖"

@@ -32,14 +32,21 @@ class StructuringEngine:
                 "status": "complete" | "need_more_info",
             }
         """
-        # 1. 匹配 Skill
+        # 1. 匹配 Skill (按别名长度降序，优先匹配更具体的 skill)
         matched = self._skills.match(user_input)
         if not matched:
-            return {
-                "matched_skills": [],
-                "status": "no_skill_matched",
-                "message": "未识别到活动类型，请描述更多细节",
-            }
+            # 关键词匹配失败 → 调用 LLM 分析意图
+            logger.info("关键词匹配失败，使用 LLM 分析意图...")
+            matched = self._match_by_llm(user_input)
+            if not matched:
+                return {
+                    "matched_skills": [],
+                    "status": "no_skill_matched",
+                    "message": "未识别到活动类型，请描述更多细节",
+                }
+        
+        # 按别名匹配长度排序，优先选择更具体的 skill
+        matched.sort(key=lambda s: max(len(a) for a in s.get("aliases", [s["skill"]])), reverse=True)
 
         skill = matched[0]
         skill_name = skill["skill"]
@@ -113,6 +120,39 @@ class StructuringEngine:
             "structured_card": merged if status == "complete" else None,
             "status": status,
         }
+
+    def _match_by_llm(self, user_input: str) -> list[dict]:
+        """使用 LLM 分析用户意图，返回匹配的 Skill"""
+        skill_names = self._skills.list_skills()
+        skill_aliases = {}
+        for name, skill in self._skills._skills.items():
+            skill_aliases[name] = skill.get("aliases", [name])
+
+        prompt = (
+            f"你是一个游戏活动策划意图分析助手。\n\n"
+            f"当前支持的活动类型:\n"
+            + "\n".join(f"- {name}: 别名={aliases}" for name, aliases in skill_aliases.items())
+            + f"\n\n用户的描述:\n{user_input}\n\n"
+            f"请判断用户的描述最接近哪种活动类型。只返回最匹配的一个活动类型名称（使用上面列出的名称，不要别名）。\n"
+            f"如果完全无法判断，返回 null。\n\n"
+            f"只返回活动类型名称或 null，不要额外解释。"
+        )
+
+        response = self._ai.chat([{"role": "user", "content": prompt}], temperature=0.1)
+        response = response.strip()
+
+        if response.lower() in ("null", "none", ""):
+            logger.info("LLM 无法识别活动类型")
+            return []
+
+        matched_name = response.replace('"', '').replace("'", "")
+        skill = self._skills._skills.get(matched_name)
+        if skill:
+            logger.info(f"LLM 匹配到 Skill: {matched_name}")
+            return [skill]
+        else:
+            logger.warning(f"LLM 返回的 Skill 不存在: {matched_name}")
+            return []
 
     def _extract_fields(
         self, text: str, skill: dict, similar_cases: list[dict]

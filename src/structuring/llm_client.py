@@ -1,31 +1,35 @@
-"""LLM 客户端 — OpenAI 兼容模式（支持 Qwen/Anthropic/OpenAI）"""
+"""LLM 客户端 - 使用 OpenAI SDK (支持自定义 base_url,兼容 ccswitch 代理)"""
 
 import json
 import os
+import time
+from pathlib import Path
 
-from loguru import logger
+from openai import OpenAI
+from loguru import logger as app_logger, logger
 
-try:
-    from openai import OpenAI
-except ImportError:
-    OpenAI = None
+LOG_DIR = Path("logs")
+LOG_DIR.mkdir(exist_ok=True)
+
+llm_logger = app_logger.bind(name="llm_trace")
+llm_logger.add(
+    LOG_DIR / "llm_trace.log",
+    rotation="50 MB",
+    retention="30 days",
+    serialize=True,
+    level="DEBUG",
+)
 
 
 class LLMClient:
-    """
-    LLM 调用封装。使用 OpenAI SDK 兼容模式，支持 Qwen (DashScope) 等 provider。
-    """
+    """LLM 调用封装。使用 OpenAI SDK,支持自定义 base_url(兼容 ccswitch 代理)。"""
 
     def __init__(self, config: dict | None = None):
-        if OpenAI is None:
-            raise ImportError("请安装 openai: pip install openai")
-
         cfg = config or {}
         provider = cfg.get("provider", "qwen")
         provider_cfg = cfg.get("providers", {}).get(provider, {})
 
         api_key = provider_cfg.get("api_key", "")
-        # 支持 ${ENV_VAR} 替换
         if api_key.startswith("${") and api_key.endswith("}"):
             env_name = api_key[2:-1]
             api_key = os.environ.get(env_name, "")
@@ -33,49 +37,73 @@ class LLMClient:
         base_url = provider_cfg.get("base_url", "")
         self._model = provider_cfg.get("model", "qwen-plus")
 
-        self._client = OpenAI(api_key=api_key, base_url=base_url)
-        logger.info(f"LLM 客户端初始化: provider={provider}, model={self._model}")
+        if not api_key:
+            logger.error("❌ API Key 为空!请检查 .env 文件或环境变量配置")
+            raise ValueError("API Key 不能为空,请配置环境变量")
+
+        logger.info(f"LLM 客户端初始化:")
+        logger.info(f"  Provider: {provider}")
+        logger.info(f"  Model: {self._model}")
+        logger.info(f"  Base URL: {base_url}")
+        logger.info(f"  API Key: {'***' + api_key[-4:] if api_key else '(空)'}")
+
+        # 使用 OpenAI SDK,支持自定义 base_url
+        self._client = OpenAI(
+            api_key=api_key,
+            base_url=base_url if base_url else None
+        )
+
+        logger.info(f"✅ LLM 客户端初始化成功")
 
     def chat(self, messages: list[dict], temperature: float = 0.3) -> str:
-        """
-        发送 chat 请求，返回文本响应。
+        """发送 chat 请求,返回文本响应,并记录详细日志。"""
+        start_time = time.time()
 
-        Args:
-            messages: OpenAI chat format [{"role": "...", "content": "..."}]
-            temperature: 生成温度
+        full_prompt_log = ""
+        for m in messages:
+            full_prompt_log += f"[{m['role']}]\n{m['content']}\n\n"
 
-        Returns:
-            模型响应文本
-        """
+        llm_logger.info(f"LLM 请求开始: model={self._model}, temp={temperature}")
+
         try:
             response = self._client.chat.completions.create(
                 model=self._model,
                 messages=messages,
                 temperature=temperature,
             )
+
+            duration_ms = round((time.time() - start_time) * 1000, 2)
             content = response.choices[0].message.content or ""
-            logger.debug(f"LLM 响应: {content[:100]}...")
+            usage = response.usage
+
+            logger.info(
+                f"LLM 响应成功 ({self._model}): {duration_ms}ms | "
+                f"Tokens(in/out): {usage.prompt_tokens}/{usage.completion_tokens}"
+            )
+
+            llm_logger.info(
+                f"\n--- LLM Call Complete ---\n"
+                f"Model: {self._model} | Temp: {temperature} | Duration: {duration_ms}ms\n"
+                f"Tokens: {usage.prompt_tokens} / {usage.completion_tokens}\n"
+                f"\n--- FULL PROMPT ---\n{full_prompt_log}\n"
+                f"\n--- FULL RESPONSE ---\n{content}\n"
+            )
+
             return content
+
         except Exception as e:
-            logger.error(f"LLM 调用失败: {e}")
+            duration_ms = round((time.time() - start_time) * 1000, 2)
+            error_msg = f"LLM 调用失败: model={self._model}, duration_ms={duration_ms}, error='{e}'"
+            logger.error(error_msg)
+            llm_logger.error(error_msg)
             raise
 
     def extract_json(self, messages: list[dict], temperature: float = 0.1) -> dict:
-        """
-        发送请求并解析 JSON 响应。
-
-        Args:
-            messages: OpenAI chat format
-            temperature: 低温度保证结构化输出稳定
-
-        Returns:
-            解析后的 dict
-        """
+        """发送请求并解析 JSON 响应。"""
         raw = self.chat(messages, temperature=temperature)
 
-        # 去掉可能的 markdown 包裹
         text = raw.strip()
-        if text.startswith("```json"):
+        if text.startswith("``json"):
             text = text[7:]
         if text.startswith("```"):
             text = text[3:]

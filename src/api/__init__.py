@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from loguru import logger
 
 
-def load_config(path: str = "configs/config.yaml") -> dict:
+def load_config(path: str = "D:/Workplace/req-structuring-agent/configs/config.yaml") -> dict:
     """加载 YAML 配置，支持 ${ENV_VAR} 环境变量替换"""
     load_dotenv()
     with open(path, encoding="utf-8") as f:
@@ -41,6 +41,20 @@ def main():
     collection = get_collection(client, vs_cfg.get("collection", "planning_docs"))
     retriever = Retriever(collection, config.get("retrieval", {}))
     logger.info(f"向量库: {collection.count()} 个文档")
+
+    # ─── 详细记录 AI 配置 ──────────────────────────────────────
+    ai_config = config.get("ai", {})
+    logger.info("=" * 60)
+    logger.info("AI 配置详情:")
+    logger.info(f"  Provider: {ai_config.get('provider')}")
+    logger.info(f"  Providers 配置: {list(ai_config.get('providers', {}).keys())}")
+
+    qwen_cfg = ai_config.get("providers", {}).get("qwen", {})
+    logger.info(f"  Qwen 配置:")
+    logger.info(f"    Model: {qwen_cfg.get('model')}")
+    logger.info(f"    Base URL: {qwen_cfg.get('base_url')}")
+    logger.info(f"    API Key: {'***' + qwen_cfg.get('api_key', '')[-4:] if qwen_cfg.get('api_key') else '(空)'}")
+    logger.info("=" * 60)
 
     # 3. 初始化 LLM 客户端
     from structuring.llm_client import LLMClient

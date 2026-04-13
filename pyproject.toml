@@ -3,11 +3,19 @@ name = "req-structuring-agent"
 description = "策划需求结构化助手 — AI + RAG 将自然语言需求转为结构化需求卡片"
 version = "0.1.0"
 authors = ["wangliyang"]
+packages = [
+    { include = "api", from = "src" },
+    { include = "ingestion", from = "src" },
+    { include = "retrieval", from = "src" },
+    { include = "skills", from = "src" },
+    { include = "structuring", from = "src" },
+]
 
 [tool.poetry.dependencies]
-python = "^3.10"
+python = "^3.11"
 chromadb = ">=0.4"
-openai = ">=1.0"
+dashscope = "^1.25.16"
+openai = "1.109.1"
 pyyaml = ">=6.0"
 python-dotenv = ">=1.0"
 loguru = ">=0.7"
