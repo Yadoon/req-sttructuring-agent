@@ -75,6 +75,19 @@ function deriveSessionTitle(text, skillName) {
   return headline || "未命名会话";
 }
 
+function formatUpdatedAt(value) {
+  if (!value) return "更新时间未知";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "更新时间未知";
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
 function loadSessions() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -149,6 +162,7 @@ function renderSessionList() {
       <span class="title">${session.title}</span>
       <span class="meta">${session.sessionId}</span>
       <span class="meta">${session.status}${session.skillName ? ` · ${session.skillName}` : ""}</span>
+      <span class="meta">更新于 ${formatUpdatedAt(session.updatedAt)}</span>
     `;
     item.addEventListener("click", () => switchSession(session.sessionId));
     host.appendChild(item);
