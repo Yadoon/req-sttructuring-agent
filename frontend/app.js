@@ -164,7 +164,14 @@ function restoreLocalSession(sessionId) {
 function renderSessionList() {
   const host = el("sessionList");
   host.innerHTML = "";
-  const visibleSessions = state.sessions.filter((session) => state.showArchived || !session.archived);
+  const visibleSessions = state.sessions
+    .filter((session) => state.showArchived || !session.archived)
+    .slice()
+    .sort((a, b) => {
+      if (a.sessionId === state.sessionId) return -1;
+      if (b.sessionId === state.sessionId) return 1;
+      return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
+    });
   el("showArchivedBtn").textContent = state.showArchived ? "隐藏归档" : "显示归档";
   if (!visibleSessions.length) {
     host.innerHTML = state.showArchived
