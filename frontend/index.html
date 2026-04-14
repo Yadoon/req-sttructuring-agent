@@ -8,50 +8,70 @@
 </head>
 <body>
   <main class="shell">
-    <section class="panel hero">
-      <div>
-        <p class="eyebrow">Req Structuring Agent</p>
-        <h1>会话式需求抽取</h1>
-        <p class="subtle">纯静态页面，直接连接本机 API。先创建会话，再逐轮补充需求信息。</p>
-      </div>
-      <div class="status-card">
-        <div><span>API</span><strong id="apiBaseLabel">http://127.0.0.1:8000</strong></div>
-        <div><span>Session</span><strong id="sessionIdLabel">-</strong></div>
-        <div><span>Status</span><strong id="statusLabel">idle</strong></div>
-      </div>
-    </section>
-
-    <section class="grid">
-      <section class="panel">
-        <h2>新会话</h2>
-        <textarea id="initialText" rows="8" placeholder="贴入一份需求文档，比如：每月签到礼包..."></textarea>
-        <div class="row">
-          <input id="apiBase" type="text" value="http://127.0.0.1:8000" />
-          <button id="createSessionBtn">创建会话</button>
+    <section class="workspace">
+      <aside class="panel sidebar">
+        <div class="sidebar-head">
+          <div>
+            <p class="eyebrow">Sessions</p>
+            <h2>最近会话</h2>
+          </div>
           <button id="newSessionBtn" class="ghost">新会话</button>
         </div>
-      </section>
-
-      <section class="panel">
-        <h2>继续对话</h2>
-        <textarea id="followupText" rows="8" placeholder="补充一条信息，比如：活动从每月1号开始，连续签到7天。"></textarea>
-        <div class="row">
-          <button id="sendBtn">发送消息</button>
-          <button id="refreshBtn" class="ghost">刷新状态</button>
-          <button id="closeBtn" class="ghost">关闭会话</button>
+        <div class="sidebar-block">
+          <label class="field-label" for="apiBase">API Base</label>
+          <input id="apiBase" type="text" value="http://127.0.0.1:8000" />
         </div>
-      </section>
-    </section>
+        <div class="sidebar-block">
+          <label class="field-label">会话列表</label>
+          <div id="sessionList" class="session-list"></div>
+        </div>
+      </aside>
 
-    <section class="grid tall">
-      <section class="panel">
-        <h2>对话历史</h2>
-        <div id="history" class="log"></div>
-      </section>
+      <section class="main-col">
+        <section class="panel hero">
+          <div>
+            <p class="eyebrow">Req Structuring Agent</p>
+            <h1>会话式需求抽取</h1>
+            <p class="subtle">纯静态页面，直接连接本机 API。先创建会话，再逐轮补充需求信息。</p>
+          </div>
+          <div class="status-card">
+            <div><span>API</span><strong id="apiBaseLabel">http://127.0.0.1:8000</strong></div>
+            <div><span>Session</span><strong id="sessionIdLabel">-</strong></div>
+            <div><span>Status</span><strong id="statusLabel">idle</strong></div>
+          </div>
+        </section>
 
-      <section class="panel">
-        <h2>当前结果</h2>
-        <pre id="result" class="code"></pre>
+        <section class="grid">
+          <section class="panel">
+            <h2>新会话</h2>
+            <textarea id="initialText" rows="8" placeholder="贴入一份需求文档，比如：每月签到礼包..."></textarea>
+            <div class="row">
+              <button id="createSessionBtn">创建会话</button>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2>继续对话</h2>
+            <textarea id="followupText" rows="8" placeholder="补充一条信息，比如：活动从每月1号开始，连续签到7天。"></textarea>
+            <div class="row">
+              <button id="sendBtn">发送消息</button>
+              <button id="refreshBtn" class="ghost">刷新状态</button>
+              <button id="closeBtn" class="ghost">关闭会话</button>
+            </div>
+          </section>
+        </section>
+
+        <section class="grid tall">
+          <section class="panel">
+            <h2>对话历史</h2>
+            <div id="history" class="log"></div>
+          </section>
+
+          <section class="panel">
+            <h2>当前结果</h2>
+            <pre id="result" class="code"></pre>
+          </section>
+        </section>
       </section>
     </section>
   </main>

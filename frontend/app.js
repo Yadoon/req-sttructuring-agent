@@ -3,9 +3,11 @@ const state = {
   apiBase: "http://127.0.0.1:8000",
   lastPayload: null,
   loading: false,
+  sessions: [],
 };
 
 const el = (id) => document.getElementById(id);
+const STORAGE_KEY = "req_structuring_agent_sessions";
 
 function setLoading(isLoading, text = "加载中...") {
   state.loading = isLoading;
@@ -27,9 +29,11 @@ function setLoading(isLoading, text = "加载中...") {
 function resetSessionView() {
   state.sessionId = null;
   state.lastPayload = null;
+  state.loading = false;
   el("history").innerHTML = "";
   renderJson({ hint: "先输入需求文档并创建会话，系统会自动开始结构化抽取。" });
   updateHeader({ status: "idle" });
+  renderSessionList();
 }
 
 function updateHeader(data = {}) {
@@ -52,6 +56,54 @@ function appendBubble(role, title, content) {
 
 function appendSystem(message) {
   appendBubble("assistant", "system", message);
+}
+
+function loadSessions() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const sessions = raw ? JSON.parse(raw) : [];
+    state.sessions = Array.isArray(sessions) ? sessions : [];
+  } catch {
+    state.sessions = [];
+  }
+}
+
+function saveSessions() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.sessions.slice(0, 8)));
+}
+
+function upsertSessionSummary(summary) {
+  const next = {
+    sessionId: summary.sessionId,
+    title: summary.title || summary.sessionId,
+    status: summary.status || "idle",
+    updatedAt: summary.updatedAt || new Date().toISOString(),
+    skillName: summary.skillName || null,
+  };
+  state.sessions = [next, ...state.sessions.filter((item) => item.sessionId !== next.sessionId)].slice(0, 8);
+  saveSessions();
+  renderSessionList();
+}
+
+function renderSessionList() {
+  const host = el("sessionList");
+  host.innerHTML = "";
+  if (!state.sessions.length) {
+    host.innerHTML = '<div class="subtle">暂无会话，先创建一个。</div>';
+    return;
+  }
+  for (const session of state.sessions) {
+    const item = document.createElement("button");
+    item.className = `session-item ${session.sessionId === state.sessionId ? "active" : ""}`;
+    item.type = "button";
+    item.innerHTML = `
+      <span class="title">${session.title}</span>
+      <span class="meta">${session.sessionId}</span>
+      <span class="meta">${session.status}${session.skillName ? ` · ${session.skillName}` : ""}</span>
+    `;
+    item.addEventListener("click", () => switchSession(session.sessionId));
+    host.appendChild(item);
+  }
 }
 
 async function requestJson(url, options = {}) {
@@ -95,6 +147,13 @@ async function createSession() {
     renderJson(payload);
     appendBubble("user", "你", text);
     appendBubble("assistant", payload.status || "need_more_info", payload.message || "已创建会话");
+    upsertSessionSummary({
+      sessionId: payload.session_id,
+      title: text.slice(0, 24) || payload.session_id,
+      status: payload.status,
+      skillName: payload.skill_name,
+      updatedAt: new Date().toISOString(),
+    });
   });
 }
 
@@ -121,6 +180,13 @@ async function sendMessage() {
     renderJson(payload);
     appendBubble("user", "你", text);
     appendBubble("assistant", payload.status || "need_more_info", payload.message || "已更新会话");
+    upsertSessionSummary({
+      sessionId: state.sessionId,
+      title: state.sessions.find((item) => item.sessionId === state.sessionId)?.title || state.sessionId,
+      status: payload.status,
+      skillName: payload.skill_name || state.lastPayload?.skill_name,
+      updatedAt: new Date().toISOString(),
+    });
   });
 }
 
@@ -135,6 +201,13 @@ async function refreshSession() {
     updateHeader(payload);
     renderJson(payload);
     appendSystem(`已刷新会话 ${state.sessionId}`);
+    upsertSessionSummary({
+      sessionId: state.sessionId,
+      title: state.sessions.find((item) => item.sessionId === state.sessionId)?.title || state.sessionId,
+      status: payload.status,
+      skillName: payload.skill_name,
+      updatedAt: new Date().toISOString(),
+    });
   });
 }
 
@@ -151,7 +224,23 @@ async function closeSession() {
     updateHeader(payload);
     renderJson(payload);
     appendSystem(`会话 ${state.sessionId} 已关闭`);
+    state.sessions = state.sessions.filter((item) => item.sessionId !== state.sessionId);
+    saveSessions();
+    renderSessionList();
     resetSessionView();
+  });
+}
+
+async function switchSession(sessionId) {
+  await withLoading("切换会话中...", async () => {
+    const payload = await requestJson(`${state.apiBase}/sessions/${sessionId}`);
+    state.sessionId = sessionId;
+    state.lastPayload = payload;
+    el("history").innerHTML = "";
+    updateHeader(payload);
+    renderJson(payload);
+    appendSystem(`已切换到会话 ${sessionId}`);
+    renderSessionList();
   });
 }
 
@@ -161,7 +250,9 @@ el("refreshBtn").addEventListener("click", () => refreshSession().catch((err) =>
 el("closeBtn").addEventListener("click", () => closeSession().catch((err) => appendSystem(err.message)));
 el("newSessionBtn").addEventListener("click", () => resetSessionView());
 
+loadSessions();
 updateHeader();
+renderSessionList();
 renderJson({
   hint: "请先输入需求文档并创建会话，系统会自动开始结构化抽取。",
 });

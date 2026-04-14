@@ -29,6 +29,77 @@ body {
   padding: 24px;
 }
 
+.workspace {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 20px;
+}
+
+.sidebar {
+  position: sticky;
+  top: 24px;
+  height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.sidebar-block + .sidebar-block {
+  margin-top: 16px;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.session-list {
+  display: grid;
+  gap: 10px;
+}
+
+.session-item {
+  text-align: left;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(7, 12, 24, 0.7);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.session-item.active {
+  border-color: rgba(103, 214, 195, 0.45);
+  box-shadow: 0 0 0 1px rgba(103, 214, 195, 0.1) inset;
+}
+
+.session-item .title {
+  display: block;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.session-item .meta {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.main-col {
+  min-width: 0;
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -185,7 +256,8 @@ button:disabled {
 }
 
 @media (max-width: 960px) {
-  .hero, .grid, .grid.tall { grid-template-columns: 1fr; display: grid; }
+  .workspace, .hero, .grid, .grid.tall { grid-template-columns: 1fr; display: grid; }
+  .sidebar { position: static; height: auto; }
   .status-card { min-width: 0; }
   .row { flex-direction: column; }
 }
