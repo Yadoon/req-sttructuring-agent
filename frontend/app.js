@@ -58,6 +58,20 @@ function appendSystem(message) {
   appendBubble("assistant", "system", message);
 }
 
+function deriveSessionTitle(text, skillName) {
+  const clean = (text || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const headline = clean ? clean.slice(0, 32) : "";
+  if (skillName && headline) {
+    return `${skillName} · ${headline}`;
+  }
+  if (skillName) {
+    return skillName;
+  }
+  return headline || "未命名会话";
+}
+
 function loadSessions() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -149,7 +163,7 @@ async function createSession() {
     appendBubble("assistant", payload.status || "need_more_info", payload.message || "已创建会话");
     upsertSessionSummary({
       sessionId: payload.session_id,
-      title: text.slice(0, 24) || payload.session_id,
+      title: deriveSessionTitle(text, payload.skill_name),
       status: payload.status,
       skillName: payload.skill_name,
       updatedAt: new Date().toISOString(),
@@ -182,7 +196,9 @@ async function sendMessage() {
     appendBubble("assistant", payload.status || "need_more_info", payload.message || "已更新会话");
     upsertSessionSummary({
       sessionId: state.sessionId,
-      title: state.sessions.find((item) => item.sessionId === state.sessionId)?.title || state.sessionId,
+      title:
+        state.sessions.find((item) => item.sessionId === state.sessionId)?.title ||
+        deriveSessionTitle(text, payload.skill_name || state.lastPayload?.skill_name),
       status: payload.status,
       skillName: payload.skill_name || state.lastPayload?.skill_name,
       updatedAt: new Date().toISOString(),
