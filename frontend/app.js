@@ -8,6 +8,7 @@ const state = {
 
 const el = (id) => document.getElementById(id);
 const STORAGE_KEY = "req_structuring_agent_sessions";
+const DRAFT_KEY = "req_structuring_agent_drafts";
 
 function setLoading(isLoading, text = "加载中...") {
   state.loading = isLoading;
@@ -30,6 +31,8 @@ function resetSessionView() {
   state.sessionId = null;
   state.lastPayload = null;
   state.loading = false;
+  el("initialText").value = "";
+  el("followupText").value = "";
   el("history").innerHTML = "";
   renderJson({ hint: "先输入需求文档并创建会话，系统会自动开始结构化抽取。" });
   updateHeader({ status: "idle" });
@@ -84,6 +87,38 @@ function loadSessions() {
 
 function saveSessions() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state.sessions.slice(0, 8)));
+}
+
+function loadDrafts() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDrafts(drafts) {
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(drafts));
+}
+
+function writeDraft(sessionId, patch) {
+  if (!sessionId) return;
+  const drafts = loadDrafts();
+  drafts[sessionId] = { ...(drafts[sessionId] || {}), ...patch };
+  saveDrafts(drafts);
+}
+
+function applyDraft(sessionId) {
+  const drafts = loadDrafts();
+  const draft = drafts[sessionId];
+  if (!draft) return;
+  if (typeof draft.initialText === "string") {
+    el("initialText").value = draft.initialText;
+  }
+  if (typeof draft.followupText === "string") {
+    el("followupText").value = draft.followupText;
+  }
 }
 
 function upsertSessionSummary(summary) {
@@ -161,6 +196,7 @@ async function createSession() {
     renderJson(payload);
     appendBubble("user", "你", text);
     appendBubble("assistant", payload.status || "need_more_info", payload.message || "已创建会话");
+    writeDraft(payload.session_id, { initialText: text, followupText: "" });
     upsertSessionSummary({
       sessionId: payload.session_id,
       title: deriveSessionTitle(text, payload.skill_name),
@@ -194,6 +230,7 @@ async function sendMessage() {
     renderJson(payload);
     appendBubble("user", "你", text);
     appendBubble("assistant", payload.status || "need_more_info", payload.message || "已更新会话");
+    writeDraft(state.sessionId, { followupText: text });
     upsertSessionSummary({
       sessionId: state.sessionId,
       title:
@@ -240,6 +277,9 @@ async function closeSession() {
     updateHeader(payload);
     renderJson(payload);
     appendSystem(`会话 ${state.sessionId} 已关闭`);
+    const drafts = loadDrafts();
+    delete drafts[state.sessionId];
+    saveDrafts(drafts);
     state.sessions = state.sessions.filter((item) => item.sessionId !== state.sessionId);
     saveSessions();
     renderSessionList();
@@ -256,6 +296,7 @@ async function switchSession(sessionId) {
     updateHeader(payload);
     renderJson(payload);
     appendSystem(`已切换到会话 ${sessionId}`);
+    applyDraft(sessionId);
     renderSessionList();
   });
 }
@@ -265,10 +306,13 @@ el("sendBtn").addEventListener("click", () => sendMessage().catch((err) => appen
 el("refreshBtn").addEventListener("click", () => refreshSession().catch((err) => appendSystem(err.message)));
 el("closeBtn").addEventListener("click", () => closeSession().catch((err) => appendSystem(err.message)));
 el("newSessionBtn").addEventListener("click", () => resetSessionView());
+el("initialText").addEventListener("input", () => writeDraft(state.sessionId || "__new__", { initialText: el("initialText").value }));
+el("followupText").addEventListener("input", () => writeDraft(state.sessionId || "__new__", { followupText: el("followupText").value }));
 
 loadSessions();
 updateHeader();
 renderSessionList();
+applyDraft(state.sessionId);
 renderJson({
   hint: "请先输入需求文档并创建会话，系统会自动开始结构化抽取。",
 });
