@@ -62,6 +62,8 @@ class ExtractionResult(BaseModel):
     missing_fields: list[MissingField] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     notes: list[str] = Field(default_factory=list)
+    raw_response: str | None = None
+    parse_error: str | None = None
 
     @field_validator("missing_fields", mode="before")
     @classmethod

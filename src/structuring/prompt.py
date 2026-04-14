@@ -75,7 +75,11 @@ def build_refine_prompt(
         f"原始用户输入:\n{user_input}"
     )
     return [
-        {"role": "system", "content": _build_refine_system_prompt(context)},
+        {
+            "role": "system",
+            "content": _build_refine_system_prompt(context)
+            + "\noutput_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after.",
+        },
         {"role": "user", "content": user},
     ]
 
@@ -177,7 +181,8 @@ def _build_refine_system_prompt(context: PromptContext) -> str:
         "只补全当前缺失字段，保留已有值，不要重写整个文档。\n"
         "如果仍然缺信息，继续返回缺失字段。\n\n"
         f"required_groups: {skill.get('required_groups', [])}\n"
-        "mapping_rule: preserve SourceFact values; only derive DerivedLogic from grouped inputs."
+        "mapping_rule: preserve SourceFact values; only derive DerivedLogic from grouped inputs.\n"
+        "output_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after."
     )
 
 

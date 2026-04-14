@@ -15,7 +15,7 @@ const DRAFT_KEY = "req_structuring_agent_drafts";
 function setLoading(isLoading, text = "加载中...") {
   state.loading = isLoading;
   const mask = el("loadingMask");
-  const btns = ["createSessionBtn", "sendBtn", "refreshBtn", "closeBtn", "newSessionBtn"]
+  const buttons = ["createSessionBtn", "sendBtn", "refreshBtn", "closeBtn", "newSessionBtn"]
     .map((id) => el(id))
     .filter(Boolean);
 
@@ -24,8 +24,8 @@ function setLoading(isLoading, text = "加载中...") {
     const label = mask.querySelector(".loading-text");
     if (label) label.textContent = text;
   }
-  btns.forEach((btn) => {
-    btn.disabled = isLoading;
+  buttons.forEach((button) => {
+    button.disabled = isLoading;
   });
 }
 
@@ -42,8 +42,8 @@ function renderJson(value) {
 function appendBubble(role, title, content) {
   const item = document.createElement("div");
   item.className = `bubble ${role}`;
-  item.innerHTML = `<div class="meta">${title}</div><div></div>`;
-  item.querySelector("div:last-child").textContent = content;
+  item.innerHTML = `<div class="meta">${escapeHtml(title)}</div><div class="bubble-body"></div>`;
+  item.querySelector(".bubble-body").textContent = content;
   el("history").prepend(item);
 }
 
@@ -51,18 +51,27 @@ function appendSystem(message) {
   appendBubble("assistant", "system", message);
 }
 
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 function deriveSessionTitle(text, skillName) {
   const clean = (text || "").replace(/\s+/g, " ").trim();
   const headline = clean ? clean.slice(0, 32) : "";
-  if (skillName && headline) return `${skillName} · ${headline}`;
+  if (skillName && headline) return `${skillName} / ${headline}`;
   if (skillName) return skillName;
   return headline || "未命名会话";
 }
 
 function formatUpdatedAt(value) {
-  if (!value) return "更新时间未知";
+  if (!value) return "未知时间";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "更新时间未知";
+  if (Number.isNaN(date.getTime())) return "未知时间";
   return new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
     month: "2-digit",
@@ -114,14 +123,18 @@ function applyDraft(sessionId) {
   if (typeof draft.followupText === "string") el("followupText").value = draft.followupText;
 }
 
+function clearCurrentEditors() {
+  el("initialText").value = "";
+  el("followupText").value = "";
+}
+
 function resetSessionView() {
   state.sessionId = null;
   state.lastPayload = null;
   state.loading = false;
-  el("initialText").value = "";
-  el("followupText").value = "";
+  clearCurrentEditors();
   el("history").innerHTML = "";
-  renderJson({ hint: "先输入需求文档并创建会话，系统会自动开始结构化抽取。" });
+  renderJson({ hint: "请先输入需求文档并创建会话。页面会直接展示服务端返回的 JSON。" });
   updateHeader({ status: "idle" });
   renderSessionList();
 }
@@ -141,7 +154,7 @@ function upsertSessionSummary(summary) {
 }
 
 function archiveLocalSession(sessionId) {
-  const confirmed = window.confirm("确定要将这个会话归档吗？它只会从默认列表隐藏，可以恢复。");
+  const confirmed = window.confirm("确定归档这个会话吗？归档后默认会隐藏，但可以恢复。");
   if (!confirmed) return;
   state.sessions = state.sessions.map((item) =>
     item.sessionId === sessionId ? { ...item, archived: true, updatedAt: new Date().toISOString() } : item
@@ -168,12 +181,12 @@ function createSessionCard(session) {
   item.type = "button";
   item.innerHTML = `
     <span class="session-top">
-      <span class="title">${session.title}</span>
-      <span class="delete" title="${session.archived ? "恢复本地记录" : "归档本地记录"}">${session.archived ? "↺" : "×"}</span>
+      <span class="title">${escapeHtml(session.title)}</span>
+      <span class="delete" title="${session.archived ? "恢复" : "归档"}">${session.archived ? "↩" : "×"}</span>
     </span>
-    <span class="meta">${session.sessionId}</span>
-    <span class="meta">${session.status}${session.skillName ? ` · ${session.skillName}` : ""}</span>
-    <span class="meta">更新于 ${formatUpdatedAt(session.updatedAt)}</span>
+    <span class="meta">${escapeHtml(session.sessionId)}</span>
+    <span class="meta">${escapeHtml(session.status)}${session.skillName ? ` / ${escapeHtml(session.skillName)}` : ""}</span>
+    <span class="meta">更新于 ${escapeHtml(formatUpdatedAt(session.updatedAt))}</span>
   `;
   item.addEventListener("click", (event) => {
     if (event.target.closest(".delete")) {
@@ -215,7 +228,7 @@ function renderSessionList() {
   el("toggleArchivedPanelBtn").textContent = state.archivedPanelCollapsed ? "展开归档" : "折叠归档";
 
   if (!activeSessions.length) {
-    activeHost.innerHTML = '<div class="subtle">暂无会话，先创建一个。</div>';
+    activeHost.innerHTML = '<div class="subtle">暂无会话，先创建一个新的需求分析会话。</div>';
   } else {
     for (const session of activeSessions) {
       activeHost.appendChild(createSessionCard(session));
@@ -224,7 +237,7 @@ function renderSessionList() {
 
   if (state.showArchived && !state.archivedPanelCollapsed) {
     if (!archivedSessions.length) {
-      archivedHost.innerHTML = '<div class="subtle">暂无已归档会话。</div>';
+      archivedHost.innerHTML = '<div class="subtle">暂无归档会话。</div>';
     } else {
       for (const session of archivedSessions) {
         archivedHost.appendChild(createSessionCard(session));
@@ -254,16 +267,133 @@ async function withLoading(text, fn) {
   }
 }
 
+function renderCompletionSummary(payload) {
+  const extraction = payload?.extraction || {};
+  const document = payload?.document || extraction.document || {};
+  const facts = Array.isArray(document.source_facts) ? document.source_facts.length : 0;
+  const logic = Array.isArray(document.derived_logic) ? document.derived_logic.length : 0;
+  const cases = Array.isArray(document.test_cases) ? document.test_cases.length : 0;
+  const missing = Array.isArray(extraction.missing_fields) ? extraction.missing_fields.length : 0;
+
+  return `
+    <div class="result-summary">
+      <div class="summary-head">
+        <span class="summary-badge complete">结构化抽取完成</span>
+        <span class="summary-muted">已补齐缺失信息，当前可直接进入测试用例生成。</span>
+      </div>
+      <div class="summary-grid">
+        <div class="summary-item"><span>Facts</span><strong>${facts}</strong></div>
+        <div class="summary-item"><span>Logic</span><strong>${logic}</strong></div>
+        <div class="summary-item"><span>Cases</span><strong>${cases}</strong></div>
+        <div class="summary-item"><span>Missing</span><strong>${missing}</strong></div>
+      </div>
+      <div class="summary-note">
+        ${facts > 0 || logic > 0 || cases > 0 ? "本轮已经收敛到结构化结果。下方 JSON 可展开查看完整文档。" : "当前文档结构完整，但内容仍然很少，建议继续补充业务规则。"}
+      </div>
+    </div>
+  `;
+}
+
+function renderInvalidSummary(payload) {
+  const extraction = payload?.extraction || {};
+  const raw = extraction.raw_response || payload?.llm_raw_response || "";
+  const error = extraction.parse_error || payload?.llm_parse_error || "Unknown parse error";
+  return `
+    <div class="result-summary invalid">
+      <div class="summary-head">
+        <span class="summary-badge invalid">模型输出未解析成功</span>
+        <span class="summary-muted">已保留原始响应，便于排查模型输出格式问题。</span>
+      </div>
+      <div class="summary-note">解析错误：${escapeHtml(error)}</div>
+      <details class="raw-details">
+        <summary>查看原始响应</summary>
+        <pre>${escapeHtml(raw || "")}</pre>
+      </details>
+    </div>
+  `;
+}
+
+function renderNeedMoreSummary(payload) {
+  const extraction = payload?.extraction || {};
+  const topMissing = Array.isArray(payload?.missing_fields) ? payload.missing_fields : [];
+  const extractionMissing = Array.isArray(extraction.missing_fields) ? extraction.missing_fields : [];
+  const questions = Array.isArray(payload?.question_plan?.questions) ? payload.question_plan.questions : [];
+  const missing = extractionMissing.length ? extractionMissing : topMissing;
+  const questionItems = questions.length
+    ? questions.map((item) => {
+        const text = item.question || item.reason || item.path || item.field || item.name || "";
+        return `<li>${escapeHtml(text)}</li>`;
+      })
+    : [];
+  const missingItems = missing.map((item) => {
+    const text = item.path || item.name || item.field || item.reason || "";
+    const reason = item.reason ? ` <span class="missing-reason">(${escapeHtml(item.reason)})</span>` : "";
+    return `<li>${escapeHtml(text)}${reason}</li>`;
+  });
+  const fallbackQuestions = !questionItems.length && missing.length
+    ? missing.slice(0, 3).map((item) => {
+        const text = item.question || item.ask || item.reason || item.path || item.field || item.name || "";
+        return `<li>${escapeHtml(text)}</li>`;
+      })
+    : [];
+  return `
+    <div class="result-summary">
+      <div class="summary-head">
+        <span class="summary-badge pending">需要更多信息</span>
+        <span class="summary-muted">系统已经抽取到一部分内容，仍缺少关键字段。</span>
+      </div>
+      <div class="summary-section">
+        <div class="summary-subhead">追问</div>
+        <ul class="summary-list">${questionItems.join("") || fallbackQuestions.join("") || "<li>暂无追问</li>"}</ul>
+      </div>
+      <div class="summary-section">
+        <div class="summary-subhead">缺失字段</div>
+        <ul class="summary-list">${missingItems.join("") || "<li>暂无缺失字段</li>"}</ul>
+      </div>
+      <div class="summary-section">
+        <div class="summary-subhead">结构化摘要</div>
+        <div class="summary-note">
+          当前会话已补充信息，正在等待下一轮确认或继续补充。
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderStructuredView(payload) {
+  if (!payload) {
+    renderJson({ hint: "请先输入需求文档并创建会话。页面会直接展示服务端返回的 JSON。" });
+    return;
+  }
+
+  let summary = "";
+  if (payload.status === "complete") {
+    summary = renderCompletionSummary(payload);
+  } else if (payload.status === "invalid") {
+    summary = renderInvalidSummary(payload);
+  } else if (payload.status === "need_more_info") {
+    summary = renderNeedMoreSummary(payload);
+  }
+
+  const document = payload.document || payload.extraction?.document;
+  const display = {
+    ...payload,
+    document,
+  };
+
+  const html = `${summary}<pre class="json-block">${escapeHtml(JSON.stringify(display, null, 2))}</pre>`;
+  el("result").innerHTML = html;
+}
+
 async function createSession() {
   await withLoading("创建会话中...", async () => {
     state.showArchived = false;
     state.archivedPanelCollapsed = false;
-    el("showArchivedBtn").textContent = "显示归档";
-    el("toggleArchivedPanelBtn").textContent = "折叠归档";
-    state.apiBase = el("apiBase").value.trim().replace(/\/$/, "");
+    const apiBase = el("apiBase").value.trim().replace(/\/$/, "");
+    state.apiBase = apiBase || state.apiBase;
     const text = el("initialText").value.trim();
     if (!text) {
-      appendSystem("请先输入一段需求文档。");
+      appendSystem("请先输入需求文档。");
       return;
     }
 
@@ -275,8 +405,8 @@ async function createSession() {
     state.sessionId = payload.session_id;
     state.lastPayload = payload;
     updateHeader(payload);
-    renderJson(payload);
-    appendBubble("user", "你", text);
+    renderStructuredView(payload);
+    appendBubble("user", "需求", text);
     appendBubble("assistant", payload.status || "need_more_info", payload.message || "已创建会话");
     writeDraft(payload.session_id, { initialText: text, followupText: "" });
     upsertSessionSummary({
@@ -290,7 +420,7 @@ async function createSession() {
 }
 
 async function sendMessage() {
-  await withLoading("发送消息中...", async () => {
+  await withLoading("补充中...", async () => {
     if (!state.sessionId) {
       appendSystem("请先创建会话。");
       return;
@@ -298,7 +428,7 @@ async function sendMessage() {
 
     const text = el("followupText").value.trim();
     if (!text) {
-      appendSystem("请先输入补充内容。");
+      appendSystem("请输入补充内容。");
       return;
     }
 
@@ -309,9 +439,9 @@ async function sendMessage() {
 
     state.lastPayload = payload;
     updateHeader(payload);
-    renderJson(payload);
-    appendBubble("user", "你", text);
-    appendBubble("assistant", payload.status || "need_more_info", payload.message || "已更新会话");
+    renderStructuredView(payload);
+    appendBubble("user", "补充", text);
+    appendBubble("assistant", payload.status || "need_more_info", payload.message || "已收到补充");
     writeDraft(state.sessionId, { followupText: text });
     upsertSessionSummary({
       sessionId: state.sessionId,
@@ -326,15 +456,15 @@ async function sendMessage() {
 }
 
 async function refreshSession() {
-  await withLoading("刷新状态中...", async () => {
+  await withLoading("刷新中...", async () => {
     if (!state.sessionId) {
-      appendSystem("没有可刷新的会话。");
+      appendSystem("请先创建或选择会话。");
       return;
     }
     const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}`);
     state.lastPayload = payload;
     updateHeader(payload);
-    renderJson(payload);
+    renderStructuredView(payload);
     appendSystem(`已刷新会话 ${state.sessionId}`);
     upsertSessionSummary({
       sessionId: state.sessionId,
@@ -347,9 +477,9 @@ async function refreshSession() {
 }
 
 async function closeSession() {
-  await withLoading("关闭会话中...", async () => {
+  await withLoading("关闭中...", async () => {
     if (!state.sessionId) {
-      appendSystem("没有可关闭的会话。");
+      appendSystem("请先选择一个会话。");
       return;
     }
     const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/close`, {
@@ -376,33 +506,38 @@ async function switchSession(sessionId) {
     state.lastPayload = payload;
     el("history").innerHTML = "";
     updateHeader(payload);
-    renderJson(payload);
+    renderStructuredView(payload);
     appendSystem(`已切换到会话 ${sessionId}`);
     applyDraft(sessionId);
     renderSessionList();
   });
 }
 
-el("createSessionBtn").addEventListener("click", () => createSession().catch((err) => appendSystem(err.message)));
-el("sendBtn").addEventListener("click", () => sendMessage().catch((err) => appendSystem(err.message)));
-el("refreshBtn").addEventListener("click", () => refreshSession().catch((err) => appendSystem(err.message)));
-el("closeBtn").addEventListener("click", () => closeSession().catch((err) => appendSystem(err.message)));
-el("newSessionBtn").addEventListener("click", () => resetSessionView());
-el("showArchivedBtn").addEventListener("click", () => {
-  state.showArchived = !state.showArchived;
-  renderSessionList();
-});
-el("toggleArchivedPanelBtn").addEventListener("click", () => {
-  state.archivedPanelCollapsed = !state.archivedPanelCollapsed;
-  renderSessionList();
-});
-el("initialText").addEventListener("input", () => writeDraft(state.sessionId || "__new__", { initialText: el("initialText").value }));
-el("followupText").addEventListener("input", () => writeDraft(state.sessionId || "__new__", { followupText: el("followupText").value }));
+function bindEvents() {
+  el("createSessionBtn").addEventListener("click", () => createSession().catch((err) => appendSystem(err.message)));
+  el("sendBtn").addEventListener("click", () => sendMessage().catch((err) => appendSystem(err.message)));
+  el("refreshBtn").addEventListener("click", () => refreshSession().catch((err) => appendSystem(err.message)));
+  el("closeBtn").addEventListener("click", () => closeSession().catch((err) => appendSystem(err.message)));
+  el("newSessionBtn").addEventListener("click", () => resetSessionView());
+  el("showArchivedBtn").addEventListener("click", () => {
+    state.showArchived = !state.showArchived;
+    renderSessionList();
+  });
+  el("toggleArchivedPanelBtn").addEventListener("click", () => {
+    state.archivedPanelCollapsed = !state.archivedPanelCollapsed;
+    renderSessionList();
+  });
+  el("initialText").addEventListener("input", () =>
+    writeDraft(state.sessionId || "__new__", { initialText: el("initialText").value })
+  );
+  el("followupText").addEventListener("input", () =>
+    writeDraft(state.sessionId || "__new__", { followupText: el("followupText").value })
+  );
+}
 
 loadSessions();
+bindEvents();
 updateHeader();
 renderSessionList();
 applyDraft(state.sessionId);
-renderJson({
-  hint: "请先输入需求文档并创建会话，系统会自动开始结构化抽取。",
-});
+renderStructuredView({ hint: "请先输入需求文档并创建会话。页面会直接展示服务端返回的 JSON。" });

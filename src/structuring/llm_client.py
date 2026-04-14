@@ -1,13 +1,16 @@
-"""LLM 客户端 - 使用 OpenAI SDK (支持自定义 base_url,兼容 ccswitch 代理)"""
+"""LLM client and JSON parsing helpers."""
+
+from __future__ import annotations
 
 import json
 import os
-import time
 import re
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from openai import OpenAI
 from loguru import logger as app_logger, logger
+from openai import OpenAI
 
 LOG_DIR = Path("logs")
 LOG_DIR.mkdir(exist_ok=True)
@@ -22,8 +25,19 @@ llm_logger.add(
 )
 
 
+@dataclass
+class LLMJSONTrace:
+    parsed: dict
+    raw_response: str
+    parse_error: str | None = None
+
+    @property
+    def valid(self) -> bool:
+        return self.parse_error is None
+
+
 class LLMClient:
-    """LLM 调用封装。使用 OpenAI SDK,支持自定义 base_url(兼容 ccswitch 代理)。"""
+    """OpenAI compatible client used by the structuring pipeline."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -39,32 +53,27 @@ class LLMClient:
         self._model = provider_cfg.get("model", "qwen-plus")
 
         if not api_key:
-            logger.error("❌ API Key 为空!请检查 .env 文件或环境变量配置")
-            raise ValueError("API Key 不能为空,请配置环境变量")
+            logger.error("Missing API key for LLM provider")
+            raise ValueError("API key is required for LLM client")
 
-        logger.info(f"LLM 客户端初始化:")
+        logger.info("LLM client initialized")
         logger.info(f"  Provider: {provider}")
         logger.info(f"  Model: {self._model}")
         logger.info(f"  Base URL: {base_url}")
-        logger.info(f"  API Key: {'***' + api_key[-4:] if api_key else '(空)'}")
+        logger.info(f"  API Key: {'***' + api_key[-4:] if api_key else '(empty)'}")
 
-        # 使用 OpenAI SDK,支持自定义 base_url
-        self._client = OpenAI(
-            api_key=api_key,
-            base_url=base_url if base_url else None
-        )
+        self._client = OpenAI(api_key=api_key, base_url=base_url if base_url else None)
 
-        logger.info(f"✅ LLM 客户端初始化成功")
+        logger.info("LLM client ready")
 
     def chat(self, messages: list[dict], temperature: float = 0.3) -> str:
-        """发送 chat 请求,返回文本响应,并记录详细日志。"""
         start_time = time.time()
 
         full_prompt_log = ""
-        for m in messages:
-            full_prompt_log += f"[{m['role']}]\n{m['content']}\n\n"
+        for message in messages:
+            full_prompt_log += f"[{message['role']}]\n{message['content']}\n\n"
 
-        llm_logger.info(f"LLM 请求开始: model={self._model}, temp={temperature}")
+        llm_logger.info(f"LLM call model={self._model}, temp={temperature}")
 
         try:
             response = self._client.chat.completions.create(
@@ -78,12 +87,12 @@ class LLMClient:
             usage = response.usage
 
             logger.info(
-                f"LLM 响应成功 ({self._model}): {duration_ms}ms | "
+                f"LLM completed ({self._model}): {duration_ms}ms | "
                 f"Tokens(in/out): {usage.prompt_tokens}/{usage.completion_tokens}"
             )
 
             llm_logger.info(
-                f"\n--- LLM Call Complete ---\n"
+                "\n--- LLM Call Complete ---\n"
                 f"Model: {self._model} | Temp: {temperature} | Duration: {duration_ms}ms\n"
                 f"Tokens: {usage.prompt_tokens} / {usage.completion_tokens}\n"
                 f"\n--- FULL PROMPT ---\n{full_prompt_log}\n"
@@ -94,20 +103,21 @@ class LLMClient:
 
         except Exception as e:
             duration_ms = round((time.time() - start_time) * 1000, 2)
-            error_msg = f"LLM 调用失败: model={self._model}, duration_ms={duration_ms}, error='{e}'"
+            error_msg = f"LLM chat failed: model={self._model}, duration_ms={duration_ms}, error='{e}'"
             logger.error(error_msg)
             llm_logger.error(error_msg)
             raise
 
     def extract_json(self, messages: list[dict], temperature: float = 0.1) -> dict:
-        """发送请求并解析 JSON 响应。"""
-        raw = self.chat(messages, temperature=temperature)
+        return self.extract_json_with_trace(messages, temperature=temperature).parsed
 
+    def extract_json_with_trace(self, messages: list[dict], temperature: float = 0.1) -> LLMJSONTrace:
+        raw = self.chat(messages, temperature=temperature)
         try:
-            return self._parse_json_payload(raw)
+            return LLMJSONTrace(parsed=self._parse_json_payload(raw), raw_response=raw)
         except json.JSONDecodeError as e:
-            logger.warning(f"JSON 解析失败: {e}, 原始响应: {raw[:200]}")
-            return {}
+            self._log_parse_failure(messages, raw, e)
+            return LLMJSONTrace(parsed={}, raw_response=raw, parse_error=str(e))
 
     @staticmethod
     def _parse_json_payload(raw: str) -> dict:
@@ -126,9 +136,58 @@ class LLMClient:
                 return parsed
             raise json.JSONDecodeError("Top level JSON must be an object", text, 0)
         except json.JSONDecodeError:
-            match = re.search(r"\{.*\}", text, re.S)
-            if match:
-                parsed = json.loads(match.group(0))
+            balanced = LLMClient._extract_first_json_object(text)
+            if balanced is not None:
+                parsed = json.loads(balanced)
                 if isinstance(parsed, dict):
                     return parsed
             raise
+
+    @staticmethod
+    def _extract_first_json_object(text: str) -> str | None:
+        start = text.find("{")
+        if start < 0:
+            return None
+
+        depth = 0
+        in_string = False
+        escaped = False
+        for idx in range(start, len(text)):
+            ch = text[idx]
+            if in_string:
+                if escaped:
+                    escaped = False
+                    continue
+                if ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start : idx + 1]
+        return None
+
+    def _log_parse_failure(self, messages: list[dict], raw: str, error: json.JSONDecodeError) -> None:
+        prompt_lines = []
+        for message in messages:
+            prompt_lines.append(f"[{message.get('role', 'unknown')}]\n{message.get('content', '')}\n")
+        model = getattr(self, "_model", "unknown")
+        llm_logger.error(
+            "\n--- LLM JSON Parse Failure ---\n"
+            f"Model: {model}\n"
+            f"Error: {error}\n"
+            f"Raw length: {len(raw)}\n"
+            f"\n--- RAW RESPONSE ---\n{raw}\n"
+            f"\n--- PROMPT ---\n{''.join(prompt_lines)}\n"
+        )
+        logger.warning(f"JSON parse failed: {error}, raw response length={len(raw)}")
+
+
+__all__ = ["LLMClient", "LLMJSONTrace"]

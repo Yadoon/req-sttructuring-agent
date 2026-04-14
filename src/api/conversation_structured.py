@@ -14,6 +14,7 @@ class StructuredConversationState(Enum):
     EXTRACTING = "extracting"
     NEED_MORE_INFO = "need_more_info"
     COMPLETE = "complete"
+    INVALID = "invalid"
     NO_SKILL_MATCH = "no_skill_match"
 
 
@@ -50,6 +51,18 @@ class StructuredConversation:
     def question_plan(self) -> QuestionPlan | None:
         return self._question_plan
 
+    @property
+    def llm_raw_response(self) -> str | None:
+        if self._extraction is None:
+            return None
+        return self._extraction.raw_response
+
+    @property
+    def llm_parse_error(self) -> str | None:
+        if self._extraction is None:
+            return None
+        return self._extraction.parse_error
+
     def handle_input(self, user_input: str) -> dict:
         self._round += 1
         self._history.append({"role": "user", "content": user_input})
@@ -71,6 +84,15 @@ class StructuredConversation:
         self._document = document
         self._skill_name = skill_name
         self._extraction = extraction
+
+        if extraction.status.value == "invalid":
+            self._state = StructuredConversationState.INVALID
+            return self._build_response(
+                self._format_invalid_message(extraction),
+                StructuredConversationState.INVALID,
+                document=document,
+                extraction=extraction,
+            )
 
         if extraction.status.value == "complete":
             self._state = StructuredConversationState.COMPLETE
@@ -111,6 +133,15 @@ class StructuredConversation:
         extraction = self._engine.refine_structured(user_input, self._skill_name, self._extraction.raw_fields)
         self._extraction = extraction
         self._document = extraction.document
+
+        if extraction.status.value == "invalid":
+            self._state = StructuredConversationState.INVALID
+            return self._build_response(
+                self._format_invalid_message(extraction),
+                StructuredConversationState.INVALID,
+                document=extraction.document,
+                extraction=extraction,
+            )
 
         if extraction.status.value == "complete":
             self._state = StructuredConversationState.COMPLETE
@@ -179,6 +210,12 @@ class StructuredConversation:
             "question_plan": question_plan or self._question_plan,
             "similar_cases": self._similar_cases,
         }
+
+    def _format_invalid_message(self, extraction: ExtractionResult) -> str:
+        parts = ["模型输出未解析成有效 JSON，已保留原始响应供排查。"]
+        if extraction.parse_error:
+            parts.append(f"解析错误：{extraction.parse_error}")
+        return "\n".join(parts)
 
 
 __all__ = ["StructuredConversation", "StructuredConversationState"]

@@ -9,6 +9,7 @@ from structuring.protocol import (
     WorkflowStatus,
 )
 from structuring.schema import RequirementDocument
+from structuring import StructuringEngine
 
 
 def _document_payload():
@@ -132,3 +133,20 @@ def test_prompt_context_keeps_state_together():
 def test_conversation_turn_rejects_invalid_role():
     turn = ConversationTurn.model_validate({"role": "assistant", "content": "ok"})
     assert turn.role == "assistant"
+
+
+def test_engine_normalizes_chinese_top_level_keys():
+    engine = object.__new__(StructuringEngine)
+    normalized = engine._normalize_llm_keys(
+        {
+            "状态": "need_more_info",
+            "文档": {"schema版本": "1.0", "元数据": {}, "事实": [], "逻辑": [], "用例": []},
+            "缺失字段": [{"路径": "metadata.requirement_id", "原因": "missing"}],
+            "置信度": 0.5,
+            "备注": [],
+        }
+    )
+
+    assert normalized["status"] == "need_more_info"
+    assert normalized["document"]["schema_version"] == "1.0"
+    assert normalized["missing_fields"][0]["path"] == "metadata.requirement_id"

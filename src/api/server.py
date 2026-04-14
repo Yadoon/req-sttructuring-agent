@@ -101,6 +101,8 @@ class StructuredAnalyzeResponse(BaseModel):
     document: RequirementDocument | None = None
     extraction: ExtractionResult | None = None
     message: str | None = None
+    llm_raw_response: str | None = None
+    llm_parse_error: str | None = None
 
 
 class SessionResponse(BaseModel):
@@ -114,6 +116,8 @@ class SessionResponse(BaseModel):
     question_plan: dict | None = None
     history: list[dict] = Field(default_factory=list)
     similar_cases: list[dict] = Field(default_factory=list)
+    llm_raw_response: str | None = None
+    llm_parse_error: str | None = None
 
 
 class SessionCloseResponse(BaseModel):
@@ -182,6 +186,9 @@ def analyze_structured(req: AnalyzeRequest):
                 skill_name=req.skill_name,
                 document=extraction.document,
                 extraction=extraction,
+                message=_structured_message(extraction),
+                llm_raw_response=extraction.raw_response,
+                llm_parse_error=extraction.parse_error,
             )
 
         document, skill_name, extraction = engine.process_structured(req.text)
@@ -190,6 +197,9 @@ def analyze_structured(req: AnalyzeRequest):
             skill_name=skill_name,
             document=document,
             extraction=extraction,
+            message=_structured_message(extraction),
+            llm_raw_response=extraction.raw_response,
+            llm_parse_error=extraction.parse_error,
         )
     except ValueError as e:
         return StructuredAnalyzeResponse(status="no_skill_matched", message=str(e))
@@ -250,4 +260,17 @@ def _conversation_payload(convo: StructuredConversation) -> dict:
         "question_plan": convo.question_plan.model_dump() if convo.question_plan else None,
         "history": list(getattr(convo, "_history", [])),
         "similar_cases": list(getattr(convo, "_similar_cases", [])),
+        "llm_raw_response": convo.llm_raw_response,
+        "llm_parse_error": convo.llm_parse_error,
     }
+
+
+def _structured_message(extraction: ExtractionResult | None) -> str | None:
+    if extraction is None:
+        return None
+    if extraction.status.value == "invalid":
+        parts = ["模型输出未解析成有效 JSON，已保留原始响应供排查。"]
+        if extraction.parse_error:
+            parts.append(f"解析错误：{extraction.parse_error}")
+        return "\n".join(parts)
+    return None

@@ -19,6 +19,7 @@ from structuring.protocol import (
     RequirementDocument,
     ValidationResult,
 )
+from structuring.llm_client import LLMJSONTrace
 
 
 class StructuringEngine:
@@ -93,7 +94,8 @@ class StructuringEngine:
         missing = self._skills.get_missing_fields(skill_name, extracted_so_far)
         context = self._build_context(skill_name, skill, user_input, [], missing)
         messages = build_refine_prompt(user_input, skill, extracted_so_far, missing)
-        new_fields = self._ai.extract_json(messages)
+        trace = self._extract_json_trace(messages)
+        new_fields = trace.parsed
         merged = {**extracted_so_far}
         if isinstance(new_fields, dict):
             for k, v in new_fields.items():
@@ -101,6 +103,16 @@ class StructuringEngine:
                     merged[k] = v
 
         extracted, _ = self._build_requirement_from_flat(context, merged)
+        if trace.parse_error:
+            extracted = ExtractionResult.model_validate(
+                {
+                    **extracted.model_dump(),
+                    "status": "invalid",
+                    "notes": [*extracted.notes, f"LLM parse error: {trace.parse_error}"],
+                    "raw_response": trace.raw_response,
+                    "parse_error": trace.parse_error,
+                }
+            )
         missing_after = self._missing_fields_from_flat(skill_name, merged)
         status = "complete" if not missing_after else "need_more_info"
 
@@ -125,7 +137,8 @@ class StructuringEngine:
         missing = self._skills.get_missing_fields(skill_name, extracted_so_far)
         context = self._build_context(skill_name, skill, user_input, [], missing)
         messages = build_refine_prompt(user_input, skill, extracted_so_far, missing)
-        new_fields = self._ai.extract_json(messages)
+        trace = self._extract_json_trace(messages)
+        new_fields = trace.parsed
         merged = {**extracted_so_far}
         if isinstance(new_fields, dict):
             for k, v in new_fields.items():
@@ -133,6 +146,16 @@ class StructuringEngine:
                     merged[k] = v
 
         extracted, _ = self._build_requirement_from_flat(context, merged)
+        if trace.parse_error:
+            extracted = ExtractionResult.model_validate(
+                {
+                    **extracted.model_dump(),
+                    "status": "invalid",
+                    "notes": [*extracted.notes, f"LLM parse error: {trace.parse_error}"],
+                    "raw_response": trace.raw_response,
+                    "parse_error": trace.parse_error,
+                }
+            )
         logger.info(f"refine merged={len(merged)}")
         return extracted
 
@@ -156,10 +179,13 @@ class StructuringEngine:
 
     def _extract_requirement(self, context: PromptContext) -> tuple[ExtractionResult, dict]:
         messages = build_extraction_prompt(context)
-        payload = self._ai.extract_json(messages)
-        if not isinstance(payload, dict):
-            payload = {}
-        normalized = self._normalize_extraction_payload(context, payload)
+        trace = self._extract_json_trace(messages)
+        normalized = self._normalize_extraction_payload(
+            context,
+            trace.parsed if isinstance(trace.parsed, dict) else {},
+            raw_response=trace.raw_response,
+            parse_error=trace.parse_error,
+        )
         result = ExtractionResult.model_validate(normalized)
         raw_fields = normalized.get("raw_fields", {})
         return result, raw_fields
@@ -168,7 +194,15 @@ class StructuringEngine:
         normalized = self._normalize_extraction_payload(context, payload)
         return ExtractionResult.model_validate(normalized), normalized.get("raw_fields", {})
 
-    def _normalize_extraction_payload(self, context: PromptContext, payload: dict) -> dict:
+    def _normalize_extraction_payload(
+        self,
+        context: PromptContext,
+        payload: dict,
+        *,
+        raw_response: str | None = None,
+        parse_error: str | None = None,
+    ) -> dict:
+        payload = self._normalize_llm_keys(payload)
         raw_fields = payload.get("extracted_fields")
         if raw_fields is None:
             raw_fields = {k: v for k, v in payload.items() if k not in {"status", "missing_fields", "confidence", "notes"}}
@@ -180,14 +214,85 @@ class StructuringEngine:
         missing_fields = payload.get("missing_fields", [])
         if not isinstance(missing_fields, list):
             missing_fields = []
+        status = payload.get("status", "need_more_info")
+        if parse_error:
+            status = "invalid"
+            missing_fields = missing_fields or ["model_output_unstructured"]
+        notes = [str(note) for note in payload.get("notes", [])]
+        if parse_error:
+            notes.append(f"LLM parse error: {parse_error}")
         return {
-            "status": payload.get("status", "need_more_info"),
+            "status": status,
             "document": document,
             "missing_fields": [self._to_missing_field(field).model_dump() for field in missing_fields],
             "confidence": payload.get("confidence", 0.8),
-            "notes": [str(note) for note in payload.get("notes", [])],
+            "notes": notes,
             "raw_fields": raw_fields,
+            "raw_response": raw_response,
+            "parse_error": parse_error,
         }
+
+    def _normalize_llm_keys(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            return {}
+
+        key_map = {
+            "状态": "status",
+            "文档": "document",
+            "缺失字段": "missing_fields",
+            "置信度": "confidence",
+            "备注": "notes",
+            "原始字段": "extracted_fields",
+            "抽取字段": "extracted_fields",
+            "问题": "questions",
+            "问题计划": "questions",
+            "问题项": "questions",
+        }
+
+        normalized = {}
+        for key, value in payload.items():
+            mapped = key_map.get(key, key)
+            if mapped == "questions" and "questions" not in normalized:
+                normalized["questions"] = value
+                continue
+            normalized[mapped] = value
+
+        if isinstance(normalized.get("document"), dict):
+            normalized["document"] = self._normalize_document_keys(normalized["document"])
+        if isinstance(normalized.get("missing_fields"), list):
+            normalized["missing_fields"] = [self._normalize_missing_item(item) for item in normalized["missing_fields"]]
+        if isinstance(normalized.get("questions"), list):
+            normalized["questions"] = [self._normalize_question_item(item) for item in normalized["questions"]]
+        return normalized
+
+    def _normalize_document_keys(self, document: dict) -> dict:
+        if not isinstance(document, dict):
+            return document
+        key_map = {
+            "schema版本": "schema_version",
+            "元数据": "metadata",
+            "事实": "source_facts",
+            "逻辑": "derived_logic",
+            "用例": "test_cases",
+            "覆盖": "coverage",
+            "审计": "audit",
+        }
+        normalized = {}
+        for key, value in document.items():
+            normalized[key_map.get(key, key)] = value
+        return normalized
+
+    def _normalize_missing_item(self, item):
+        if isinstance(item, dict):
+            key_map = {"路径": "path", "原因": "reason", "优先级": "priority", "名称": "name", "询问": "ask", "陷阱": "pitfall"}
+            return {key_map.get(k, k): v for k, v in item.items()}
+        return item
+
+    def _normalize_question_item(self, item):
+        if isinstance(item, dict):
+            key_map = {"字段": "field", "问题": "question", "原因": "reason", "优先级": "priority"}
+            return {key_map.get(k, k): v for k, v in item.items()}
+        return item
 
     def _build_document_from_flat(self, context: PromptContext) -> dict:
         metadata = {
@@ -207,6 +312,14 @@ class StructuringEngine:
             "coverage": None,
             "audit": None,
         }
+
+    def _extract_json_trace(self, messages: list[dict]) -> LLMJSONTrace:
+        if hasattr(self._ai, "extract_json_with_trace"):
+            return self._ai.extract_json_with_trace(messages)
+        payload = self._ai.extract_json(messages)
+        if isinstance(payload, dict):
+            return LLMJSONTrace(parsed=payload, raw_response="", parse_error=None)
+        return LLMJSONTrace(parsed={}, raw_response="", parse_error="LLM output is not a JSON object")
 
     def _missing_fields_from_flat(self, skill_name: str, extracted: dict) -> list[MissingField]:
         missing = self._skills.get_missing_fields(skill_name, extracted)
