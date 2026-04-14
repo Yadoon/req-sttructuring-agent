@@ -3,6 +3,7 @@
 import json
 import os
 import time
+import re
 from pathlib import Path
 
 from openai import OpenAI
@@ -102,8 +103,16 @@ class LLMClient:
         """发送请求并解析 JSON 响应。"""
         raw = self.chat(messages, temperature=temperature)
 
+        try:
+            return self._parse_json_payload(raw)
+        except json.JSONDecodeError as e:
+            logger.warning(f"JSON 解析失败: {e}, 原始响应: {raw[:200]}")
+            return {}
+
+    @staticmethod
+    def _parse_json_payload(raw: str) -> dict:
         text = raw.strip()
-        if text.startswith("``json"):
+        if text.startswith("```json"):
             text = text[7:]
         if text.startswith("```"):
             text = text[3:]
@@ -112,7 +121,14 @@ class LLMClient:
         text = text.strip()
 
         try:
-            return json.loads(text)
-        except json.JSONDecodeError as e:
-            logger.warning(f"JSON 解析失败: {e}, 原始响应: {raw[:200]}")
-            return {}
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                return parsed
+            raise json.JSONDecodeError("Top level JSON must be an object", text, 0)
+        except json.JSONDecodeError:
+            match = re.search(r"\{.*\}", text, re.S)
+            if match:
+                parsed = json.loads(match.group(0))
+                if isinstance(parsed, dict):
+                    return parsed
+            raise
