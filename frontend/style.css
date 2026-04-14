@@ -79,6 +79,13 @@ body {
   cursor: pointer;
 }
 
+.session-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .session-item.active {
   border-color: rgba(103, 214, 195, 0.45);
   box-shadow: 0 0 0 1px rgba(103, 214, 195, 0.1) inset;
@@ -94,6 +101,17 @@ body {
   display: block;
   color: var(--muted);
   font-size: 12px;
+}
+
+.session-item .delete {
+  flex: none;
+  line-height: 1;
+  font-size: 18px;
+  color: var(--muted);
+}
+
+.session-item .delete:hover {
+  color: var(--danger);
 }
 
 .main-col {

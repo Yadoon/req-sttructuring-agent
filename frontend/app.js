@@ -27,18 +27,6 @@ function setLoading(isLoading, text = "加载中...") {
   });
 }
 
-function resetSessionView() {
-  state.sessionId = null;
-  state.lastPayload = null;
-  state.loading = false;
-  el("initialText").value = "";
-  el("followupText").value = "";
-  el("history").innerHTML = "";
-  renderJson({ hint: "先输入需求文档并创建会话，系统会自动开始结构化抽取。" });
-  updateHeader({ status: "idle" });
-  renderSessionList();
-}
-
 function updateHeader(data = {}) {
   el("apiBaseLabel").textContent = state.apiBase;
   el("sessionIdLabel").textContent = state.sessionId || "-";
@@ -62,16 +50,10 @@ function appendSystem(message) {
 }
 
 function deriveSessionTitle(text, skillName) {
-  const clean = (text || "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const clean = (text || "").replace(/\s+/g, " ").trim();
   const headline = clean ? clean.slice(0, 32) : "";
-  if (skillName && headline) {
-    return `${skillName} · ${headline}`;
-  }
-  if (skillName) {
-    return skillName;
-  }
+  if (skillName && headline) return `${skillName} · ${headline}`;
+  if (skillName) return skillName;
   return headline || "未命名会话";
 }
 
@@ -126,12 +108,20 @@ function applyDraft(sessionId) {
   const drafts = loadDrafts();
   const draft = drafts[sessionId];
   if (!draft) return;
-  if (typeof draft.initialText === "string") {
-    el("initialText").value = draft.initialText;
-  }
-  if (typeof draft.followupText === "string") {
-    el("followupText").value = draft.followupText;
-  }
+  if (typeof draft.initialText === "string") el("initialText").value = draft.initialText;
+  if (typeof draft.followupText === "string") el("followupText").value = draft.followupText;
+}
+
+function resetSessionView() {
+  state.sessionId = null;
+  state.lastPayload = null;
+  state.loading = false;
+  el("initialText").value = "";
+  el("followupText").value = "";
+  el("history").innerHTML = "";
+  renderJson({ hint: "先输入需求文档并创建会话，系统会自动开始结构化抽取。" });
+  updateHeader({ status: "idle" });
+  renderSessionList();
 }
 
 function upsertSessionSummary(summary) {
@@ -147,6 +137,19 @@ function upsertSessionSummary(summary) {
   renderSessionList();
 }
 
+function deleteLocalSession(sessionId) {
+  state.sessions = state.sessions.filter((item) => item.sessionId !== sessionId);
+  saveSessions();
+  const drafts = loadDrafts();
+  delete drafts[sessionId];
+  saveDrafts(drafts);
+  if (state.sessionId === sessionId) {
+    resetSessionView();
+  } else {
+    renderSessionList();
+  }
+}
+
 function renderSessionList() {
   const host = el("sessionList");
   host.innerHTML = "";
@@ -159,12 +162,22 @@ function renderSessionList() {
     item.className = `session-item ${session.sessionId === state.sessionId ? "active" : ""}`;
     item.type = "button";
     item.innerHTML = `
-      <span class="title">${session.title}</span>
+      <span class="session-top">
+        <span class="title">${session.title}</span>
+        <span class="delete" title="删除本地记录">×</span>
+      </span>
       <span class="meta">${session.sessionId}</span>
       <span class="meta">${session.status}${session.skillName ? ` · ${session.skillName}` : ""}</span>
       <span class="meta">更新于 ${formatUpdatedAt(session.updatedAt)}</span>
     `;
-    item.addEventListener("click", () => switchSession(session.sessionId));
+    item.addEventListener("click", (event) => {
+      if (event.target.closest(".delete")) {
+        event.stopPropagation();
+        deleteLocalSession(session.sessionId);
+        return;
+      }
+      switchSession(session.sessionId);
+    });
     host.appendChild(item);
   }
 }
