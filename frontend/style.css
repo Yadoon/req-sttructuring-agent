@@ -94,8 +94,15 @@ body {
 }
 
 .session-item.active {
-  border-color: rgba(103, 214, 195, 0.45);
-  box-shadow: 0 0 0 1px rgba(103, 214, 195, 0.1) inset;
+  border-color: rgba(103, 214, 195, 0.9);
+  box-shadow:
+    0 0 0 1px rgba(103, 214, 195, 0.18) inset,
+    0 10px 24px rgba(103, 214, 195, 0.12);
+  transform: translateY(-1px);
+}
+
+.session-item.active .title {
+  color: var(--accent);
 }
 
 .session-item .title {
