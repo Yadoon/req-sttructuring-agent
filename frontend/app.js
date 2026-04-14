@@ -5,6 +5,7 @@ const state = {
   loading: false,
   sessions: [],
   showArchived: false,
+  archivedPanelCollapsed: false,
 };
 
 const el = (id) => document.getElementById(id);
@@ -139,7 +140,7 @@ function upsertSessionSummary(summary) {
   renderSessionList();
 }
 
-function deleteLocalSession(sessionId) {
+function archiveLocalSession(sessionId) {
   const confirmed = window.confirm("确定要将这个会话归档吗？它只会从默认列表隐藏，可以恢复。");
   if (!confirmed) return;
   state.sessions = state.sessions.map((item) =>
@@ -161,50 +162,74 @@ function restoreLocalSession(sessionId) {
   renderSessionList();
 }
 
+function createSessionCard(session) {
+  const item = document.createElement("button");
+  item.className = `session-item ${session.sessionId === state.sessionId ? "active" : ""} ${session.archived ? "archived" : ""}`;
+  item.type = "button";
+  item.innerHTML = `
+    <span class="session-top">
+      <span class="title">${session.title}</span>
+      <span class="delete" title="${session.archived ? "恢复本地记录" : "归档本地记录"}">${session.archived ? "↺" : "×"}</span>
+    </span>
+    <span class="meta">${session.sessionId}</span>
+    <span class="meta">${session.status}${session.skillName ? ` · ${session.skillName}` : ""}</span>
+    <span class="meta">更新于 ${formatUpdatedAt(session.updatedAt)}</span>
+  `;
+  item.addEventListener("click", (event) => {
+    if (event.target.closest(".delete")) {
+      event.stopPropagation();
+      if (session.archived) {
+        restoreLocalSession(session.sessionId);
+      } else {
+        archiveLocalSession(session.sessionId);
+      }
+      return;
+    }
+    switchSession(session.sessionId);
+  });
+  return item;
+}
+
 function renderSessionList() {
-  const host = el("sessionList");
-  host.innerHTML = "";
-  const visibleSessions = state.sessions
-    .filter((session) => state.showArchived || !session.archived)
+  const activeHost = el("sessionList");
+  const archivedHost = el("archivedSessionList");
+  activeHost.innerHTML = "";
+  archivedHost.innerHTML = "";
+
+  const activeSessions = state.sessions
+    .filter((session) => !session.archived)
     .slice()
     .sort((a, b) => {
       if (a.sessionId === state.sessionId) return -1;
       if (b.sessionId === state.sessionId) return 1;
       return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
     });
+
+  const archivedSessions = state.sessions
+    .filter((session) => session.archived)
+    .slice()
+    .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+
   el("showArchivedBtn").textContent = state.showArchived ? "隐藏归档" : "显示归档";
-  if (!visibleSessions.length) {
-    host.innerHTML = state.showArchived
-      ? '<div class="subtle">暂无已归档会话。</div>'
-      : '<div class="subtle">暂无会话，先创建一个。</div>';
-    return;
+  el("archivedPanel").classList.toggle("collapsed", state.archivedPanelCollapsed || !state.showArchived);
+  el("toggleArchivedPanelBtn").textContent = state.archivedPanelCollapsed ? "展开归档" : "折叠归档";
+
+  if (!activeSessions.length) {
+    activeHost.innerHTML = '<div class="subtle">暂无会话，先创建一个。</div>';
+  } else {
+    for (const session of activeSessions) {
+      activeHost.appendChild(createSessionCard(session));
+    }
   }
-  for (const session of visibleSessions) {
-    const item = document.createElement("button");
-    item.className = `session-item ${session.sessionId === state.sessionId ? "active" : ""} ${session.archived ? "archived" : ""}`;
-    item.type = "button";
-    item.innerHTML = `
-      <span class="session-top">
-        <span class="title">${session.title}</span>
-        <span class="delete" title="${session.archived ? "恢复本地记录" : "归档本地记录"}">${session.archived ? "↺" : "×"}</span>
-      </span>
-      <span class="meta">${session.sessionId}</span>
-      <span class="meta">${session.status}${session.skillName ? ` · ${session.skillName}` : ""}</span>
-      <span class="meta">更新于 ${formatUpdatedAt(session.updatedAt)}</span>
-    `;
-    item.addEventListener("click", (event) => {
-      if (event.target.closest(".delete")) {
-        event.stopPropagation();
-        if (session.archived) {
-          restoreLocalSession(session.sessionId);
-        } else {
-          deleteLocalSession(session.sessionId);
-        }
-        return;
+
+  if (state.showArchived && !state.archivedPanelCollapsed) {
+    if (!archivedSessions.length) {
+      archivedHost.innerHTML = '<div class="subtle">暂无已归档会话。</div>';
+    } else {
+      for (const session of archivedSessions) {
+        archivedHost.appendChild(createSessionCard(session));
       }
-      switchSession(session.sessionId);
-    });
-    host.appendChild(item);
+    }
   }
 }
 
@@ -232,7 +257,9 @@ async function withLoading(text, fn) {
 async function createSession() {
   await withLoading("创建会话中...", async () => {
     state.showArchived = false;
-    el("showArchivedBtn").textContent = "已归档";
+    state.archivedPanelCollapsed = false;
+    el("showArchivedBtn").textContent = "显示归档";
+    el("toggleArchivedPanelBtn").textContent = "折叠归档";
     state.apiBase = el("apiBase").value.trim().replace(/\/$/, "");
     const text = el("initialText").value.trim();
     if (!text) {
@@ -363,7 +390,10 @@ el("closeBtn").addEventListener("click", () => closeSession().catch((err) => app
 el("newSessionBtn").addEventListener("click", () => resetSessionView());
 el("showArchivedBtn").addEventListener("click", () => {
   state.showArchived = !state.showArchived;
-  el("showArchivedBtn").textContent = state.showArchived ? "隐藏归档" : "已归档";
+  renderSessionList();
+});
+el("toggleArchivedPanelBtn").addEventListener("click", () => {
+  state.archivedPanelCollapsed = !state.archivedPanelCollapsed;
   renderSessionList();
 });
 el("initialText").addEventListener("input", () => writeDraft(state.sessionId || "__new__", { initialText: el("initialText").value }));

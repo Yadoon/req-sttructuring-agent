@@ -57,6 +57,10 @@ body {
   justify-content: flex-end;
 }
 
+.archived-toggle {
+  margin-bottom: 10px;
+}
+
 .sidebar-block + .sidebar-block {
   margin-top: 16px;
 }
@@ -73,6 +77,20 @@ body {
 .session-list {
   display: grid;
   gap: 10px;
+}
+
+.archived-panel {
+  display: grid;
+  gap: 10px;
+}
+
+.archived-panel.collapsed {
+  display: none;
+}
+
+.archived-block {
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.1);
 }
 
 .session-item {
