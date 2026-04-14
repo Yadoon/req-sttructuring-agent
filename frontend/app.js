@@ -4,6 +4,7 @@ const state = {
   lastPayload: null,
   loading: false,
   sessions: [],
+  showArchived: false,
 };
 
 const el = (id) => document.getElementById(id);
@@ -131,6 +132,7 @@ function upsertSessionSummary(summary) {
     status: summary.status || "idle",
     updatedAt: summary.updatedAt || new Date().toISOString(),
     skillName: summary.skillName || null,
+    archived: summary.archived || false,
   };
   state.sessions = [next, ...state.sessions.filter((item) => item.sessionId !== next.sessionId)].slice(0, 8);
   saveSessions();
@@ -138,11 +140,12 @@ function upsertSessionSummary(summary) {
 }
 
 function deleteLocalSession(sessionId) {
-  state.sessions = state.sessions.filter((item) => item.sessionId !== sessionId);
+  const confirmed = window.confirm("确定要将这个会话归档吗？它只会从默认列表隐藏，可以恢复。");
+  if (!confirmed) return;
+  state.sessions = state.sessions.map((item) =>
+    item.sessionId === sessionId ? { ...item, archived: true, updatedAt: new Date().toISOString() } : item
+  );
   saveSessions();
-  const drafts = loadDrafts();
-  delete drafts[sessionId];
-  saveDrafts(drafts);
   if (state.sessionId === sessionId) {
     resetSessionView();
   } else {
@@ -150,21 +153,30 @@ function deleteLocalSession(sessionId) {
   }
 }
 
+function restoreLocalSession(sessionId) {
+  state.sessions = state.sessions.map((item) =>
+    item.sessionId === sessionId ? { ...item, archived: false, updatedAt: new Date().toISOString() } : item
+  );
+  saveSessions();
+  renderSessionList();
+}
+
 function renderSessionList() {
   const host = el("sessionList");
   host.innerHTML = "";
-  if (!state.sessions.length) {
+  const visibleSessions = state.sessions.filter((session) => state.showArchived || !session.archived);
+  if (!visibleSessions.length) {
     host.innerHTML = '<div class="subtle">暂无会话，先创建一个。</div>';
     return;
   }
-  for (const session of state.sessions) {
+  for (const session of visibleSessions) {
     const item = document.createElement("button");
-    item.className = `session-item ${session.sessionId === state.sessionId ? "active" : ""}`;
+    item.className = `session-item ${session.sessionId === state.sessionId ? "active" : ""} ${session.archived ? "archived" : ""}`;
     item.type = "button";
     item.innerHTML = `
       <span class="session-top">
         <span class="title">${session.title}</span>
-        <span class="delete" title="删除本地记录">×</span>
+        <span class="delete" title="${session.archived ? "恢复本地记录" : "归档本地记录"}">${session.archived ? "↺" : "×"}</span>
       </span>
       <span class="meta">${session.sessionId}</span>
       <span class="meta">${session.status}${session.skillName ? ` · ${session.skillName}` : ""}</span>
@@ -173,7 +185,11 @@ function renderSessionList() {
     item.addEventListener("click", (event) => {
       if (event.target.closest(".delete")) {
         event.stopPropagation();
-        deleteLocalSession(session.sessionId);
+        if (session.archived) {
+          restoreLocalSession(session.sessionId);
+        } else {
+          deleteLocalSession(session.sessionId);
+        }
         return;
       }
       switchSession(session.sessionId);
@@ -205,6 +221,8 @@ async function withLoading(text, fn) {
 
 async function createSession() {
   await withLoading("创建会话中...", async () => {
+    state.showArchived = false;
+    el("showArchivedBtn").textContent = "已归档";
     state.apiBase = el("apiBase").value.trim().replace(/\/$/, "");
     const text = el("initialText").value.trim();
     if (!text) {
@@ -333,6 +351,11 @@ el("sendBtn").addEventListener("click", () => sendMessage().catch((err) => appen
 el("refreshBtn").addEventListener("click", () => refreshSession().catch((err) => appendSystem(err.message)));
 el("closeBtn").addEventListener("click", () => closeSession().catch((err) => appendSystem(err.message)));
 el("newSessionBtn").addEventListener("click", () => resetSessionView());
+el("showArchivedBtn").addEventListener("click", () => {
+  state.showArchived = !state.showArchived;
+  el("showArchivedBtn").textContent = state.showArchived ? "隐藏归档" : "已归档";
+  renderSessionList();
+});
 el("initialText").addEventListener("input", () => writeDraft(state.sessionId || "__new__", { initialText: el("initialText").value }));
 el("followupText").addEventListener("input", () => writeDraft(state.sessionId || "__new__", { followupText: el("followupText").value }));
 

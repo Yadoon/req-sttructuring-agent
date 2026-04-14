@@ -50,6 +50,13 @@ body {
   margin-bottom: 18px;
 }
 
+.sidebar-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .sidebar-block + .sidebar-block {
   margin-top: 16px;
 }
@@ -112,6 +119,17 @@ body {
 
 .session-item .delete:hover {
   color: var(--danger);
+}
+
+.session-item.archived {
+  opacity: 0.55;
+  border-style: dashed;
+}
+
+.session-item.archived .title::after {
+  content: " (已归档)";
+  color: var(--muted);
+  font-weight: 400;
 }
 
 .main-col {
