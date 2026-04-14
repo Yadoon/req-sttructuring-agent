@@ -165,8 +165,11 @@ function renderSessionList() {
   const host = el("sessionList");
   host.innerHTML = "";
   const visibleSessions = state.sessions.filter((session) => state.showArchived || !session.archived);
+  el("showArchivedBtn").textContent = state.showArchived ? "隐藏归档" : "显示归档";
   if (!visibleSessions.length) {
-    host.innerHTML = '<div class="subtle">暂无会话，先创建一个。</div>';
+    host.innerHTML = state.showArchived
+      ? '<div class="subtle">暂无已归档会话。</div>'
+      : '<div class="subtle">暂无会话，先创建一个。</div>';
     return;
   }
   for (const session of visibleSessions) {
