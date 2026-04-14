@@ -111,6 +111,10 @@ button.ghost {
   background: rgba(148, 163, 184, 0.12);
   border: 1px solid rgba(148, 163, 184, 0.16);
 }
+button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
 
 .log {
   display: grid;
@@ -139,6 +143,45 @@ button.ghost {
   background: rgba(7, 12, 24, 0.85);
   border: 1px solid rgba(148, 163, 184, 0.14);
   overflow: auto;
+}
+
+.loading-mask {
+  position: fixed;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 6, 23, 0.62);
+  backdrop-filter: blur(4px);
+  z-index: 50;
+}
+
+.loading-mask.show {
+  display: flex;
+}
+
+.loading-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: var(--shadow);
+}
+
+.spinner {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 3px solid rgba(124, 183, 255, 0.22);
+  border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 @media (max-width: 960px) {

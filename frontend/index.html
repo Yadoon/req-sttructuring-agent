@@ -12,7 +12,7 @@
       <div>
         <p class="eyebrow">Req Structuring Agent</p>
         <h1>会话式需求抽取</h1>
-        <p class="subtle">纯静态页面，直接连本机 API。先创建会话，再逐轮补充需求信息。</p>
+        <p class="subtle">纯静态页面，直接连接本机 API。先创建会话，再逐轮补充需求信息。</p>
       </div>
       <div class="status-card">
         <div><span>API</span><strong id="apiBaseLabel">http://127.0.0.1:8000</strong></div>
@@ -28,6 +28,7 @@
         <div class="row">
           <input id="apiBase" type="text" value="http://127.0.0.1:8000" />
           <button id="createSessionBtn">创建会话</button>
+          <button id="newSessionBtn" class="ghost">新会话</button>
         </div>
       </section>
 
@@ -54,6 +55,13 @@
       </section>
     </section>
   </main>
+
+  <div id="loadingMask" class="loading-mask" aria-hidden="true">
+    <div class="loading-card">
+      <div class="spinner"></div>
+      <div class="loading-text">加载中...</div>
+    </div>
+  </div>
 
   <script src="./app.js"></script>
 </body>
