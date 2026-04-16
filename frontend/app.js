@@ -315,27 +315,38 @@ function renderInvalidSummary(payload) {
 
 function renderNeedMoreSummary(payload) {
   const extraction = payload?.extraction || {};
-  const topMissing = Array.isArray(payload?.missing_fields) ? payload.missing_fields : [];
-  const extractionMissing = Array.isArray(extraction.missing_fields) ? extraction.missing_fields : [];
   const questions = Array.isArray(payload?.question_plan?.questions) ? payload.question_plan.questions : [];
-  const missing = extractionMissing.length ? extractionMissing : topMissing;
-  const questionItems = questions.length
-    ? questions.map((item) => {
-        const text = item.question || item.reason || item.path || item.field || item.name || "";
-        return `<li>${escapeHtml(text)}</li>`;
-      })
-    : [];
-  const missingItems = missing.map((item) => {
-    const text = item.path || item.name || item.field || item.reason || "";
-    const reason = item.reason ? ` <span class="missing-reason">(${escapeHtml(item.reason)})</span>` : "";
-    return `<li>${escapeHtml(text)}${reason}</li>`;
+  const missing = Array.isArray(extraction.missing_fields) ? extraction.missing_fields : [];
+  const questionItems = questions.map((item) => {
+    const field = item.field || "";
+    const question = item.question || "";
+    const reason = item.reason || "";
+    const priority = item.priority || "";
+    return `
+      <li class="summary-card">
+        <div class="summary-card-head">
+          <span class="summary-card-title">${escapeHtml(field || "未命名字段")}</span>
+          ${priority ? `<span class="summary-pill">${escapeHtml(priority)}</span>` : ""}
+        </div>
+        <div class="summary-card-body">${escapeHtml(question || "暂无追问")}</div>
+        ${reason ? `<div class="summary-card-foot">${escapeHtml(reason)}</div>` : ""}
+      </li>
+    `;
   });
-  const fallbackQuestions = !questionItems.length && missing.length
-    ? missing.slice(0, 3).map((item) => {
-        const text = item.question || item.ask || item.reason || item.path || item.field || item.name || "";
-        return `<li>${escapeHtml(text)}</li>`;
-      })
-    : [];
+  const missingItems = missing.map((item) => {
+    const path = item.path || "";
+    const reason = item.reason || "";
+    const priority = item.priority || "";
+    return `
+      <li class="summary-card">
+        <div class="summary-card-head">
+          <span class="summary-card-title">${escapeHtml(path || "未命名字段")}</span>
+          ${priority ? `<span class="summary-pill">${escapeHtml(priority)}</span>` : ""}
+        </div>
+        <div class="summary-card-body">${escapeHtml(reason || "Missing required field")}</div>
+      </li>
+    `;
+  });
   return `
     <div class="result-summary">
       <div class="summary-head">
@@ -344,11 +355,11 @@ function renderNeedMoreSummary(payload) {
       </div>
       <div class="summary-section">
         <div class="summary-subhead">追问</div>
-        <ul class="summary-list">${questionItems.join("") || fallbackQuestions.join("") || "<li>暂无追问</li>"}</ul>
+        <ul class="summary-list summary-cards">${questionItems.join("") || "<li>暂无追问</li>"}</ul>
       </div>
       <div class="summary-section">
         <div class="summary-subhead">缺失字段</div>
-        <ul class="summary-list">${missingItems.join("") || "<li>暂无缺失字段</li>"}</ul>
+        <ul class="summary-list summary-cards">${missingItems.join("") || "<li>暂无缺失字段</li>"}</ul>
       </div>
       <div class="summary-section">
         <div class="summary-subhead">结构化摘要</div>

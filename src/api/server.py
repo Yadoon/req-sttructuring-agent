@@ -74,11 +74,17 @@ class SessionMessageRequest(BaseModel):
     text: str
 
 
-class FieldInfo(BaseModel):
-    name: str
-    type: str
-    ask: str
-    pitfall: str | None = None
+class MissingFieldResponse(BaseModel):
+    """缺失字段响应项。
+
+    path: 缺失字段路径，统一使用结构化协议中的字段名。
+    reason: 缺失原因或建议追问。
+    priority: 缺失项优先级，取值 high / medium / low。
+    """
+
+    path: str
+    reason: str
+    priority: str = "medium"
 
 
 class ErrorResponse(BaseModel):
@@ -90,7 +96,7 @@ class SuccessResponse(BaseModel):
     message: str
     matched_skills: list[str]
     extracted_fields: dict
-    missing_fields: list[FieldInfo]
+    missing_fields: list[MissingFieldResponse]
     similar_cases: list[dict]
     structured_card: dict | None = None
 
@@ -153,11 +159,10 @@ def analyze(req: AnalyzeRequest):
             )
 
         missing_list = [
-            FieldInfo(
-                name=f["name"],
-                type=f.get("type", "string"),
-                ask=f.get("ask", ""),
-                pitfall=f.get("pitfall"),
+            MissingFieldResponse(
+                path=f["path"],
+                reason=f["reason"],
+                priority=str(f.get("priority", "medium")),
             )
             for f in result.get("missing_fields", [])
         ]

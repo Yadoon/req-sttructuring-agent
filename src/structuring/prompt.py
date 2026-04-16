@@ -78,7 +78,8 @@ def build_refine_prompt(
         {
             "role": "system",
             "content": _build_refine_system_prompt(context)
-            + "\noutput_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after.",
+            + "\noutput_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after."
+            + "\nfield_rule: use missing_fields exactly; do not emit MissingFields, Missing Fields, or localized aliases.",
         },
         {"role": "user", "content": user},
     ]
@@ -114,7 +115,9 @@ def _build_extraction_system_prompt(context: PromptContext) -> str:
     return (
         "你是结构化需求抽取器。\n"
         "任务：从输入中抽取事实、逻辑和候选测试信息，严格遵守 schema。\n"
-        "不要编造信息，不确定的内容必须留空或进入 missing_fields。\n\n"
+        "不要编造信息，不确定的内容必须留空或进入 missing_fields。\n"
+        "统一字段名，只允许 missing_fields，不要输出 MissingFields 或 Missing Fields。\n\n"
+        "missing_fields 每一项必须使用 path / reason / priority 三个字段，path 代表缺失字段路径，优先使用 path，不要使用 field 或 name 作为输出字段名。\n\n"
         f"skill: {context.skill_name}\n"
         f"target_schema: {target_schema}\n"
         f"question_order: {question_order}\n"
@@ -146,7 +149,9 @@ def _build_question_plan_system_prompt(context: PromptContext) -> str:
         "你是需求问询规划器。\n"
         "任务：根据缺失字段生成 1 到 3 个最关键的问题。\n"
         "问题要具体、可回答、且只问会影响结构化结果完整性的内容。\n"
-        "不要重复已知信息。\n\n"
+        "不要重复已知信息。\n"
+        "统一字段名，只允许 missing_fields，不要输出 MissingFields 或 Missing Fields。\n\n"
+        "missing_fields 每一项必须使用 path / reason / priority 三个字段，path 代表缺失字段路径，优先使用 path，不要使用 field 或 name 作为输出字段名。\n\n"
         f"skill: {context.skill_name}\n"
         f"target_schema: {skill.get('target_schema', 'RequirementDocument')}\n"
         f"question_order: {skill.get('question_order', [])}\n"
@@ -182,7 +187,9 @@ def _build_refine_system_prompt(context: PromptContext) -> str:
         "如果仍然缺信息，继续返回缺失字段。\n\n"
         f"required_groups: {skill.get('required_groups', [])}\n"
         "mapping_rule: preserve SourceFact values; only derive DerivedLogic from grouped inputs.\n"
-        "output_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after."
+        "output_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after.\n"
+        "field_rule: use missing_fields exactly; do not emit MissingFields, Missing Fields, or localized aliases.\n"
+        "missing_fields item schema: {\"path\": string, \"reason\": string, \"priority\": \"high|medium|low\"}; do not use field/name/suggested_question as top-level keys."
     )
 
 

@@ -361,6 +361,58 @@ button:disabled {
   line-height: 1.6;
 }
 
+.summary-cards {
+  display: grid;
+  gap: 10px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.summary-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.summary-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.summary-card-title {
+  font-weight: 700;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.summary-card-body {
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.summary-card-foot {
+  color: var(--muted);
+  line-height: 1.5;
+  font-size: 13px;
+}
+
+.summary-pill {
+  flex: none;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(103, 214, 195, 0.14);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 .summary-section {
   display: grid;
   gap: 8px;

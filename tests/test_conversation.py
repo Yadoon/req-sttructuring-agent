@@ -1,4 +1,4 @@
-"""对话状态机测试 — 模拟多轮对话，验证状态流转"""
+﻿"""对话状态机测试 — 模拟多轮对话，验证状态流转"""
 
 import pytest
 
@@ -148,16 +148,16 @@ class TestConversation:
 
 class TestFormatFollowup:
     def test_format_with_pitfall(self):
-        """反问文案包含 pitfall 警告"""
+        """反问文案展示 path 和 reason"""
         missing = [
-            {"name": "time.start", "ask": "开售时间是？", "pitfall": "注意区分中午/凌晨"},
-            {"name": "purchase.limit_per_user", "ask": "每人限购几次？"},
+            {"path": "time.start", "reason": "开售时间是？", "priority": "high"},
+            {"field": "purchase.limit_per_user", "suggested_question": "每人限购几次？", "priority": "medium"},
         ]
         text = format_followup_questions(missing)
-        assert "开售时间是" in text
-        assert "⚠️" in text
-        assert "注意区分中午/凌晨" in text
-        assert "每人限购几次" in text
+        assert "time.start" in text
+        assert "开售时间是？" in text
+        assert "purchase.limit_per_user" in text
+        assert "每人限购几次？" in text
 
     def test_format_empty(self):
         """无缺失字段"""

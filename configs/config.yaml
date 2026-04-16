@@ -2,7 +2,7 @@
 
 # AI 配置
 ai:
-  provider: "qwen"
+  provider: "anthropic"
   providers:
     qwen:
       api_key: "${QWEN_API_KEY}"
@@ -11,7 +11,7 @@ ai:
     anthropic:
       api_key: "${ANTHROPIC_API_KEY}"
       model: "claude-sonnet-4-6@default"
-      base_url: "https://aicoding.dobest.com"
+      base_url: "https://aicoding.dobest.com/v1"
 
 # 向量数据库
 vector_store:

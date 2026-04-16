@@ -240,6 +240,8 @@ class StructuringEngine:
             "状态": "status",
             "文档": "document",
             "缺失字段": "missing_fields",
+            "MissingFields": "missing_fields",
+            "Missing Fields": "missing_fields",
             "置信度": "confidence",
             "备注": "notes",
             "原始字段": "extracted_fields",
@@ -247,6 +249,8 @@ class StructuringEngine:
             "问题": "questions",
             "问题计划": "questions",
             "问题项": "questions",
+            "suggested_question": "suggested_question",
+            "suggestedQuestions": "suggested_question",
         }
 
         normalized = {}
@@ -338,10 +342,22 @@ class StructuringEngine:
             )
         if "path" in field and "reason" in field:
             return MissingField.model_validate(field)
+        if "field" in field and ("reason" in field or "suggested_question" in field or "ask" in field):
+            return MissingField.model_validate(
+                {
+                    "path": field["field"],
+                    "reason": field.get("reason") or field.get("suggested_question") or field.get("ask") or "Missing required field",
+                    "priority": field.get("priority", "medium"),
+                }
+            )
         return MissingField.model_validate(
             {
-                "path": field.get("name", "unknown"),
-                "reason": field.get("ask") or field.get("pitfall") or "Missing required field",
+                "path": field.get("path") or field.get("field") or field.get("name") or "unknown",
+                "reason": field.get("reason")
+                or field.get("ask")
+                or field.get("suggested_question")
+                or field.get("pitfall")
+                or "Missing required field",
                 "priority": "high" if field.get("required", False) else "medium",
             }
         )

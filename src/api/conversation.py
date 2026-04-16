@@ -1,4 +1,4 @@
-"""多轮对话状态机 — 管理策划需求采集的对话流程"""
+﻿"""多轮对话状态机 — 管理策划需求采集的对话流程"""
 
 from enum import Enum
 
@@ -152,16 +152,21 @@ class Conversation:
 
 def format_followup_questions(missing_fields: list[dict]) -> str:
     """
-    将缺失字段列表转为人类可读的反问文案，附带 pitfall 警告。
+    将缺失字段列表转为人类可读的反问文案。
     """
     if not missing_fields:
         return "所有信息已收集完毕。"
 
     lines = ["还需要以下信息：\n"]
     for i, field in enumerate(missing_fields, 1):
-        ask = field.get("ask", f"请提供 {field['name']}")
-        lines.append(f"  {i}. {ask}")
-        if field.get("pitfall"):
-            lines.append(f"     ⚠️ {field['pitfall']}")
-    lines.append("\n请补充上述信息（可以一次回答多项）：")
+        path = field.get("path") or field.get("field") or field.get("name") or f"unknown_{i}"
+        reason = (
+            field.get("reason")
+            or field.get("suggested_question")
+            or field.get("ask")
+            or field.get("pitfall")
+            or "Missing required field"
+        )
+        lines.append(f"  {i}. {path} - {reason}")
+    lines.append("\n请补充上述信息（可以一次回答多项）。")
     return "\n".join(lines)

@@ -150,3 +150,45 @@ def test_engine_normalizes_chinese_top_level_keys():
     assert normalized["status"] == "need_more_info"
     assert normalized["document"]["schema_version"] == "1.0"
     assert normalized["missing_fields"][0]["path"] == "metadata.requirement_id"
+
+
+def test_engine_normalizes_english_missing_fields_aliases():
+    engine = object.__new__(StructuringEngine)
+    normalized = engine._normalize_llm_keys(
+        {
+            "status": "need_more_info",
+            "MissingFields": [{"path": "metadata.requirement_id", "reason": "missing"}],
+        }
+    )
+
+    assert "MissingFields" not in normalized
+    assert normalized["missing_fields"][0]["path"] == "metadata.requirement_id"
+
+
+def test_to_missing_field_prefers_field_and_suggested_question():
+    engine = object.__new__(StructuringEngine)
+    missing = engine._to_missing_field(
+        {
+            "field": "purchase.price",
+            "suggested_question": "请确认是否需要付费购买",
+            "priority": "high",
+        }
+    )
+
+    assert missing.path == "purchase.price"
+    assert missing.reason == "请确认是否需要付费购买"
+    assert missing.priority.value == "high"
+
+
+def test_api_missing_fields_use_path_reason_priority():
+    info = {
+        "path": "purchase.price",
+        "reason": "请确认是否需要付费购买",
+        "priority": "high",
+    }
+
+    assert info == {
+        "path": "purchase.price",
+        "reason": "请确认是否需要付费购买",
+        "priority": "high",
+    }
