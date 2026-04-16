@@ -2,23 +2,29 @@
 
 ## Project Overview
 
-**req-structuring-agent** — 策划需求结构化助手。
+`req-structuring-agent` is a requirement structuring assistant for game operations planning.
+It turns natural language requirements into structured requirement cards through AI + RAG.
+Core flow: planning input -> AI identifies activity type -> match skill schema -> retrieve similar cases -> extract structured fields + follow-up gaps -> output structured requirement cards.
 
-面向游戏运营策划，通过 AI + RAG 将自然语言需求转为结构化需求卡片。核心流程：策划输入自然语言 → AI 识别活动类型 → 匹配 Skill schema → 向量检索历史策划案 → 提取结构化字段 + 反问缺失项 → 输出结构化需求卡片。
+Project language:
+- Comments
+- Docs
+- Config values
+- Commit messages
 
-项目语言为中文 — 注释、文档、配置值、提交信息均使用中文。
+Use Chinese where it helps the team read and review faster.
 
 ## Architecture
 
-```
-Skill Schema (skills/)  →  Ingestion (ingestion/)  →  Retrieval (retrieval/)  →  Structuring (structuring/)  →  API (api/)
+```text
+Skill Schema (skills/) -> Ingestion (ingestion/) -> Retrieval (retrieval/) -> Structuring (structuring/) -> API (api/)
 ```
 
-- **`src/skills/`** — 活动类型 Skill schema 定义（YAML），每种活动类型一个文件（礼包、充值、签到等），定义必填/可选字段、校验规则、历史 pitfall
-- **`src/ingestion/`** — Confluence 文档采集 + 向量化入库管道，按"活动"粒度切分文档
-- **`src/retrieval/`** — RAG 混合检索引擎（语义向量 + 活动类型/日期 keyword 过滤）
-- **`src/structuring/`** — AI 结构化提取引擎，多轮对话补全缺失字段
-- **`src/api/`** — 服务入口（CLI / FastAPI / Bot）
+- `src/skills/` defines activity skill schemas and validation rules.
+- `src/ingestion/` handles document ingestion and vectorization.
+- `src/retrieval/` handles RAG search over historical cases.
+- `src/structuring/` handles extraction, normalization, tool use, and follow-up planning.
+- `src/api/` exposes CLI / FastAPI / session flows.
 
 ## Commands
 
@@ -35,12 +41,29 @@ poetry run python -m api.main
 
 ## Configuration
 
-- **`configs/config.yaml`** — 主配置：AI provider、向量库、Confluence 连接
-- **`.env`** — API keys（`QWEN_API_KEY`、`CONFLUENCE_TOKEN` 等）
+- `configs/config.yaml` is the main config for AI provider, vector store, and Confluence.
+- `.env` stores API keys such as `QWEN_API_KEY` and `CONFLUENCE_TOKEN`.
+
+## Development Rules
+
+- Write the smallest failing test before changing behavior.
+- Keep structured contracts stable: `MissingField`, `ExtractionResult`, `QuestionPlan`.
+- Preserve traceability in every LLM path: `raw_response`, `parse_error`, `tool_name`, `tool_parameters`.
+- Prefer protocol, normalization, and state-machine tests over manual verification.
+- Use manual review only for prompt quality and end-to-end UX, not as a substitute for automated tests.
+
+## Quick Start Checklist
+
+1. Decide the layer: protocol, normalization, LLM client, engine, conversation, or API.
+2. Write the smallest failing test for that layer.
+3. Keep the contract stable and preserve trace fields.
+4. Verify the state flow if the change touches conversation or archive behavior.
+5. Run the smallest relevant pytest slice.
+6. Do not use manual confirmation as a replacement for automated tests.
 
 ## Dependencies
 
 - Python ^3.10, managed with Poetry
-- ChromaDB (向量存储，Phase 1)
-- OpenAI-compatible AI provider (Qwen/Claude/GPT-4o)
-- Confluence API (文档采集)
+- ChromaDB for vector storage
+- OpenAI-compatible AI providers
+- Confluence API for document ingestion

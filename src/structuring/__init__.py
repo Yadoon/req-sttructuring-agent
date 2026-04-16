@@ -6,6 +6,7 @@ from loguru import logger
 
 from structuring.prompt import (
     build_extraction_prompt,
+    build_extraction_tool_spec,
     build_question_plan_prompt,
     build_refine_prompt,
     build_validation_prompt,
@@ -179,7 +180,7 @@ class StructuringEngine:
 
     def _extract_requirement(self, context: PromptContext) -> tuple[ExtractionResult, dict]:
         messages = build_extraction_prompt(context)
-        trace = self._extract_json_trace(messages)
+        trace = self._extract_structured_trace(messages)
         normalized = self._normalize_extraction_payload(
             context,
             trace.parsed if isinstance(trace.parsed, dict) else {},
@@ -325,6 +326,17 @@ class StructuringEngine:
             return LLMJSONTrace(parsed=payload, raw_response="", parse_error=None)
         return LLMJSONTrace(parsed={}, raw_response="", parse_error="LLM output is not a JSON object")
 
+    def _extract_structured_trace(self, messages: list[dict]) -> LLMJSONTrace:
+        if hasattr(self._ai, "chat_with_tool"):
+            tool_spec = build_extraction_tool_spec()
+            return self._ai.chat_with_tool(
+                messages,
+                tool_name=tool_spec["name"],
+                tool_description=tool_spec["description"],
+                tool_parameters=tool_spec["parameters"],
+            )
+        return self._extract_json_trace(messages)
+
     def _missing_fields_from_flat(self, skill_name: str, extracted: dict) -> list[MissingField]:
         missing = self._skills.get_missing_fields(skill_name, extracted)
         return [self._to_missing_field(field) for field in missing]
@@ -387,6 +399,39 @@ class StructuringEngine:
             return []
         matched = self._skills.get(response.replace('"', "").replace("'", ""))
         return [matched] if matched else []
+
+    def _normalize_missing_item(self, item):  # type: ignore[override]
+        if isinstance(item, dict):
+            normalized = {
+                {
+                    "路径": "path",
+                    "原因": "reason",
+                    "优先级": "priority",
+                    "path": "path",
+                    "reason": "reason",
+                    "priority": "priority",
+                    "field": "field",
+                    "name": "name",
+                    "ask": "ask",
+                    "suggested_question": "suggested_question",
+                    "pitfall": "pitfall",
+                    "required": "required",
+                }.get(key, key): value
+                for key, value in item.items()
+            }
+            if "path" not in normalized:
+                normalized["path"] = normalized.get("field") or normalized.get("name") or "unknown"
+            if "reason" not in normalized:
+                normalized["reason"] = (
+                    normalized.get("ask")
+                    or normalized.get("suggested_question")
+                    or normalized.get("pitfall")
+                    or "Missing required field"
+                )
+            if "priority" not in normalized:
+                normalized["priority"] = "high" if normalized.get("required", False) else "medium"
+            return normalized
+        return item
 
 
 __all__ = ["StructuringEngine"]

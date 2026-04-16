@@ -42,7 +42,16 @@ class LLMClient:
     def __init__(self, config: dict | None = None):
         cfg = config or {}
         provider = cfg.get("provider", "qwen")
+        provider = self._normalize_provider_name(provider)
         provider_cfg = cfg.get("providers", {}).get(provider, {})
+        self._provider = provider
+        self._supports_structured_outputs = bool(
+            provider_cfg.get("supports_structured_outputs", provider in {"anthropic", "openai"})
+        )
+        self._structured_output_mode = provider_cfg.get(
+            "structured_output_mode",
+            "tool_use" if provider == "anthropic" else "json_object",
+        )
 
         api_key = provider_cfg.get("api_key", "")
         if api_key.startswith("${") and api_key.endswith("}"):
@@ -60,6 +69,7 @@ class LLMClient:
         logger.info(f"  Provider: {provider}")
         logger.info(f"  Model: {self._model}")
         logger.info(f"  Base URL: {base_url}")
+        logger.info(f"  Structured Output Mode: {self._structured_output_mode}")
         logger.info(f"  API Key: {'***' + api_key[-4:] if api_key else '(empty)'}")
 
         self._client = OpenAI(api_key=api_key, base_url=base_url if base_url else None)
@@ -75,12 +85,16 @@ class LLMClient:
 
         llm_logger.info(f"LLM call model={self._model}, temp={temperature}")
 
+        create_kwargs = {
+            "model": self._model,
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if self._supports_structured_outputs and getattr(self, "_structured_output_mode", "json_object") == "json_object":
+            create_kwargs["response_format"] = {"type": "json_object"}
+
         try:
-            response = self._client.chat.completions.create(
-                model=self._model,
-                messages=messages,
-                temperature=temperature,
-            )
+            response = self._client.chat.completions.create(**create_kwargs)
 
             duration_ms = round((time.time() - start_time) * 1000, 2)
             content = response.choices[0].message.content or ""
@@ -102,8 +116,125 @@ class LLMClient:
             return content
 
         except Exception as e:
+            if self._supports_structured_outputs and getattr(self, "_structured_output_mode", "json_object") == "json_object" and self._is_structured_output_error(e):
+                logger.warning(f"Structured output unsupported, retrying without response_format: {e}")
+                llm_logger.warning(f"Structured output unsupported, retrying without response_format: {e}")
+                try:
+                    response = self._client.chat.completions.create(
+                        model=self._model,
+                        messages=messages,
+                        temperature=temperature,
+                    )
+                    duration_ms = round((time.time() - start_time) * 1000, 2)
+                    content = response.choices[0].message.content or ""
+                    usage = response.usage
+
+                    logger.info(
+                        f"LLM completed ({self._model}): {duration_ms}ms | "
+                        f"Tokens(in/out): {usage.prompt_tokens}/{usage.completion_tokens}"
+                    )
+
+                    llm_logger.info(
+                        "\n--- LLM Call Complete ---\n"
+                        f"Model: {self._model} | Temp: {temperature} | Duration: {duration_ms}ms\n"
+                        f"Tokens: {usage.prompt_tokens} / {usage.completion_tokens}\n"
+                        f"\n--- FULL PROMPT ---\n{full_prompt_log}\n"
+                        f"\n--- FULL RESPONSE ---\n{content}\n"
+                    )
+
+                    return content
+                except Exception as fallback_error:
+                    duration_ms = round((time.time() - start_time) * 1000, 2)
+                    error_msg = f"LLM chat failed after structured-output fallback: model={self._model}, duration_ms={duration_ms}, error='{fallback_error}'"
+                    logger.error(error_msg)
+                    llm_logger.error(error_msg)
+                    raise
+
+        except Exception as e:
             duration_ms = round((time.time() - start_time) * 1000, 2)
             error_msg = f"LLM chat failed: model={self._model}, duration_ms={duration_ms}, error='{e}'"
+            logger.error(error_msg)
+            llm_logger.error(error_msg)
+            raise
+
+    def chat_with_tool(
+        self,
+        messages: list[dict],
+        *,
+        tool_name: str,
+        tool_description: str,
+        tool_parameters: dict,
+        temperature: float = 0.3,
+    ) -> LLMJSONTrace:
+        if not self._supports_structured_outputs or getattr(self, "_structured_output_mode", "json_object") != "tool_use":
+            raw = self.chat(messages, temperature=temperature)
+            try:
+                return LLMJSONTrace(parsed=self._parse_json_payload(raw), raw_response=raw)
+            except json.JSONDecodeError as e:
+                self._log_parse_failure(messages, raw, e)
+                return LLMJSONTrace(parsed={}, raw_response=raw, parse_error=str(e))
+
+        start_time = time.time()
+        full_prompt_log = ""
+        for message in messages:
+            full_prompt_log += f"[{message['role']}]\n{message['content']}\n\n"
+
+        create_kwargs = {
+            "model": self._model,
+            "messages": messages,
+            "temperature": temperature,
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool_name,
+                        "description": tool_description,
+                        "parameters": tool_parameters,
+                    },
+                }
+            ],
+            "tool_choice": {"type": "function", "function": {"name": tool_name}},
+        }
+
+        try:
+            response = self._client.chat.completions.create(**create_kwargs)
+            duration_ms = round((time.time() - start_time) * 1000, 2)
+            usage = response.usage
+            message = response.choices[0].message
+            tool_calls = getattr(message, "tool_calls", None) or []
+            if not tool_calls:
+                content = message.content or ""
+                error = "LLM did not return a tool call"
+                logger.warning(error)
+                llm_logger.warning(
+                    f"\n--- LLM Tool Call Missing ---\nModel: {self._model} | Temp: {temperature} | Duration: {duration_ms}ms\n"
+                    f"Tokens: {usage.prompt_tokens} / {usage.completion_tokens}\n"
+                    f"\n--- FULL PROMPT ---\n{full_prompt_log}\n"
+                    f"\n--- FULL RESPONSE ---\n{content}\n"
+                )
+                return LLMJSONTrace(parsed={}, raw_response=content, parse_error=error)
+
+            tool_call = tool_calls[0]
+            arguments = getattr(tool_call.function, "arguments", "") or "{}"
+            parsed = json.loads(arguments)
+            raw_response = arguments
+
+            logger.info(
+                f"LLM completed via tool ({self._model}): {duration_ms}ms | "
+                f"Tokens(in/out): {usage.prompt_tokens}/{usage.completion_tokens}"
+            )
+            llm_logger.info(
+                "\n--- LLM Tool Call Complete ---\n"
+                f"Model: {self._model} | Temp: {temperature} | Duration: {duration_ms}ms\n"
+                f"Tokens: {usage.prompt_tokens} / {usage.completion_tokens}\n"
+                f"Tool: {tool_name}\n"
+                f"\n--- FULL PROMPT ---\n{full_prompt_log}\n"
+                f"\n--- TOOL ARGS ---\n{arguments}\n"
+            )
+            return LLMJSONTrace(parsed=parsed, raw_response=raw_response)
+        except Exception as e:
+            duration_ms = round((time.time() - start_time) * 1000, 2)
+            error_msg = f"LLM tool chat failed: model={self._model}, duration_ms={duration_ms}, error='{e}'"
             logger.error(error_msg)
             llm_logger.error(error_msg)
             raise
@@ -188,6 +319,32 @@ class LLMClient:
             f"\n--- PROMPT ---\n{''.join(prompt_lines)}\n"
         )
         logger.warning(f"JSON parse failed: {error}, raw response length={len(raw)}")
+
+    @staticmethod
+    def _is_structured_output_error(error: Exception) -> bool:
+        text = str(error).lower()
+        return any(
+            needle in text
+            for needle in (
+                "response_format",
+                "json_schema",
+                "json_object",
+                "structured output",
+                "unsupported parameter",
+                "invalid request",
+                "unrecognized request argument",
+            )
+        )
+
+    @staticmethod
+    def _normalize_provider_name(provider: str) -> str:
+        aliases = {
+            "claude": "anthropic",
+            "anthropic": "anthropic",
+            "openai": "openai",
+            "qwen": "qwen",
+        }
+        return aliases.get(provider, provider)
 
 
 __all__ = ["LLMClient", "LLMJSONTrace"]

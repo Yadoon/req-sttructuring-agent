@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from structuring.protocol import PromptContext
+from structuring.protocol import ExtractionResult, PromptContext, QuestionPlan
 
 
 def build_extraction_prompt(
@@ -43,6 +43,28 @@ def build_validation_prompt(context: PromptContext, candidate_json: dict) -> lis
         {"role": "system", "content": _build_validation_system_prompt(context)},
         {"role": "user", "content": user},
     ]
+
+
+def build_extraction_tool_spec() -> dict:
+    """Return the Claude/OpenAI tool schema for structured extraction."""
+    schema = ExtractionResult.model_json_schema()
+    schema.pop("title", None)
+    return {
+        "name": "extract_requirement",
+        "description": "Extract a structured requirement document with missing field tracking.",
+        "parameters": schema,
+    }
+
+
+def build_question_plan_tool_spec() -> dict:
+    """Return the Claude/OpenAI tool schema for question planning."""
+    schema = QuestionPlan.model_json_schema()
+    schema.pop("title", None)
+    return {
+        "name": "build_question_plan",
+        "description": "Generate the next 1 to 3 follow-up questions from missing fields.",
+        "parameters": schema,
+    }
 
 
 def build_extraction_prompt_legacy(
@@ -235,7 +257,9 @@ def _normalize_missing_field(field: dict) -> dict:
 __all__ = [
     "build_extraction_prompt",
     "build_extraction_prompt_legacy",
+    "build_extraction_tool_spec",
     "build_question_plan_prompt",
+    "build_question_plan_tool_spec",
     "build_refine_prompt",
     "build_validation_prompt",
 ]

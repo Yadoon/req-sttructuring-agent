@@ -6,6 +6,7 @@ from enum import Enum
 
 from loguru import logger
 
+from structuring.prompt import build_question_plan_tool_spec
 from structuring.protocol import ExtractionResult, QuestionPlan, RequirementDocument
 
 
@@ -22,6 +23,7 @@ class StructuredConversation:
     def __init__(self, engine, max_rounds: int = 5):
         self._engine = engine
         self._max_rounds = max_rounds
+        self._build_question_plan = self._build_question_plan_tool
         self._state = StructuredConversationState.START
         self._round = 0
         self._skill_name: str | None = None
@@ -216,6 +218,43 @@ class StructuredConversation:
         if extraction.parse_error:
             parts.append(f"解析错误：{extraction.parse_error}")
         return "\n".join(parts)
+
+
+    def _build_question_plan_tool(self, extraction: ExtractionResult) -> QuestionPlan | None:
+        missing = extraction.missing_fields
+        if not missing:
+            return None
+
+        planned_questions = []
+        for field in missing[:3]:
+            planned_questions.append(
+                {
+                    "field": field.path,
+                    "question": f"请补充 {field.path} 的具体内容",
+                    "reason": field.reason,
+                    "priority": field.priority.value,
+                }
+            )
+
+        payload = {
+            "status": "need_more_info",
+            "missing_fields": [field.model_dump() for field in missing],
+            "questions": planned_questions,
+        }
+        tool_spec = build_question_plan_tool_spec()
+        if hasattr(self._engine._ai, "chat_with_tool"):
+            trace = self._engine._ai.chat_with_tool(
+                [
+                    {"role": "system", "content": "Generate question plan JSON from missing fields."},
+                    {"role": "user", "content": str(payload)},
+                ],
+                tool_name=tool_spec["name"],
+                tool_description=tool_spec["description"],
+                tool_parameters=tool_spec["parameters"],
+            )
+            if isinstance(trace.parsed, dict):
+                payload = trace.parsed
+        return QuestionPlan.model_validate(payload)
 
 
 __all__ = ["StructuredConversation", "StructuredConversationState"]
