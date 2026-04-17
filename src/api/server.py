@@ -11,16 +11,18 @@ import yaml
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
 from api.conversation_structured import StructuredConversation
+from api.errors import ConfirmationConflictError
 from ingestion.indexer import create_client, get_collection
 from retrieval import Retriever
 from skills import SkillManager
 from structuring import StructuringEngine
 from structuring.llm_client import LLMClient
-from structuring.protocol import ExtractionResult, RequirementDocument
+from structuring.protocol import ExtractionResult, PendingItem, QuestionPlan, RequirementDocument, RequirementDraft
 
 
 def load_config(path: str = "D:/Workplace/req-structuring-agent/configs/config.yaml") -> dict:
@@ -39,7 +41,9 @@ def load_config(path: str = "D:/Workplace/req-structuring-agent/configs/config.y
 
 config = load_config()
 
-skill_manager = SkillManager()
+skill_manager = SkillManager(
+    disabled_skills=config.get("skill_filter", {}).get("disabled", ["gift_pack", "activity"])
+)
 vs_cfg = config.get("vector_store", {})
 client = create_client(vs_cfg.get("persist_dir", "data/chroma"))
 collection = get_collection(client, vs_cfg.get("collection", "planning_docs"))
@@ -57,6 +61,18 @@ app.add_middleware(
 )
 
 session_store: dict[str, StructuredConversation] = {}
+
+
+@app.exception_handler(ConfirmationConflictError)
+def handle_confirmation_conflict(_, exc: ConfirmationConflictError):
+    return JSONResponse(
+        status_code=409,
+        content={
+            "code": exc.code,
+            "message": exc.message,
+            "details": exc.details,
+        },
+    )
 
 
 class AnalyzeRequest(BaseModel):
@@ -91,7 +107,14 @@ class ErrorResponse(BaseModel):
     detail: str
 
 
+class ConfirmationErrorResponse(BaseModel):
+    code: str
+    message: str
+    details: list[dict] = Field(default_factory=list)
+
+
 class SuccessResponse(BaseModel):
+    legacy: bool = True
     status: str
     message: str
     matched_skills: list[str]
@@ -104,7 +127,7 @@ class SuccessResponse(BaseModel):
 class StructuredAnalyzeResponse(BaseModel):
     status: str
     skill_name: str | None = None
-    document: RequirementDocument | None = None
+    document: RequirementDraft | RequirementDocument | None = None
     extraction: ExtractionResult | None = None
     message: str | None = None
     llm_raw_response: str | None = None
@@ -117,9 +140,10 @@ class SessionResponse(BaseModel):
     skill_name: str | None = None
     round: int = 0
     message: str | None = None
-    document: RequirementDocument | None = None
+    document: RequirementDraft | RequirementDocument | None = None
     extraction: ExtractionResult | None = None
-    question_plan: dict | None = None
+    question_plan: QuestionPlan | None = None
+    pending_items: list[PendingItem] = Field(default_factory=list)
     history: list[dict] = Field(default_factory=list)
     similar_cases: list[dict] = Field(default_factory=list)
     llm_raw_response: str | None = None
@@ -129,6 +153,10 @@ class SessionResponse(BaseModel):
 class SessionCloseResponse(BaseModel):
     session_id: str
     status: str
+
+
+class EmptyActionRequest(BaseModel):
+    pass
 
 
 @app.get("/health")
@@ -146,10 +174,12 @@ def analyze(req: AnalyzeRequest):
         if req.extracted_so_far and req.skill_name:
             result = engine.refine(req.text, req.skill_name, req.extracted_so_far)
         else:
+            # Legacy compatibility path: keep the old response envelope for /analyze callers.
             result = engine.process(req.text)
 
         if result["status"] == "no_skill_matched":
             return SuccessResponse(
+                legacy=True,
                 status="no_skill_matched",
                 message=result.get("message", "未识别到活动类型，请描述更多细节"),
                 matched_skills=[],
@@ -168,6 +198,7 @@ def analyze(req: AnalyzeRequest):
         ]
 
         return SuccessResponse(
+            legacy=True,
             status=result["status"],
             message="已完成结构化" if result["status"] == "complete" else "请补充更多信息",
             matched_skills=result.get("matched_skills", []),
@@ -247,6 +278,51 @@ def close_session(session_id: str):
     return SessionCloseResponse(session_id=session_id, status="closed")
 
 
+@app.post("/sessions/{session_id}/confirm-requirement", response_model=SessionResponse)
+def confirm_requirement(session_id: str, req: EmptyActionRequest | None = None):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    convo._coordinator.confirm_requirement()
+    return SessionResponse(session_id=session_id, **_conversation_payload(convo))
+
+
+@app.post("/sessions/{session_id}/reopen-requirement", response_model=SessionResponse)
+def reopen_requirement(session_id: str, req: EmptyActionRequest | None = None):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    convo._coordinator.reopen_requirement()
+    return SessionResponse(session_id=session_id, **_conversation_payload(convo))
+
+
+@app.post("/sessions/{session_id}/confirm-test", response_model=SessionResponse)
+def confirm_test(session_id: str, req: EmptyActionRequest | None = None):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    convo._coordinator.confirm_test()
+    return SessionResponse(session_id=session_id, **_conversation_payload(convo))
+
+
+@app.post("/sessions/{session_id}/reopen-test", response_model=SessionResponse)
+def reopen_test(session_id: str, req: EmptyActionRequest | None = None):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    convo._coordinator.reopen_test()
+    return SessionResponse(session_id=session_id, **_conversation_payload(convo))
+
+
+@app.post("/sessions/{session_id}/archive", response_model=SessionResponse)
+def archive_session(session_id: str, req: EmptyActionRequest | None = None):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    convo._coordinator.archive()
+    return SessionResponse(session_id=session_id, **_conversation_payload(convo))
+
+
 def _session_response(session_id: str, payload: dict, convo: StructuredConversation) -> SessionResponse:
     data = _conversation_payload(convo)
     data["status"] = payload.get("state").value if hasattr(payload.get("state"), "value") else str(payload.get("state"))
@@ -255,18 +331,23 @@ def _session_response(session_id: str, payload: dict, convo: StructuredConversat
 
 
 def _conversation_payload(convo: StructuredConversation) -> dict:
+    context = getattr(getattr(convo, "_coordinator", None), "context", None)
+    status = getattr(context, "stage", None)
+    if not status:
+        status = convo.state.value if hasattr(convo.state, "value") else str(convo.state)
     return {
-        "status": convo.state.value,
-        "skill_name": getattr(convo, "_skill_name", None),
+        "status": status,
+        "skill_name": convo._coordinator.context.skill_name,
         "round": convo.round,
         "message": None,
         "document": convo.document,
         "extraction": convo.extraction,
-        "question_plan": convo.question_plan.model_dump() if convo.question_plan else None,
-        "history": list(getattr(convo, "_history", [])),
-        "similar_cases": list(getattr(convo, "_similar_cases", [])),
-        "llm_raw_response": convo.llm_raw_response,
-        "llm_parse_error": convo.llm_parse_error,
+        "question_plan": convo.question_plan,
+        "pending_items": list(convo._coordinator.context.pending_items),
+        "history": list(convo._coordinator.context.conversation_history),
+        "similar_cases": list(convo._coordinator.context.similar_cases),
+        "llm_raw_response": getattr(convo, "llm_raw_response", None),
+        "llm_parse_error": getattr(convo, "llm_parse_error", None),
     }
 
 

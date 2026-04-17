@@ -6,89 +6,83 @@ from enum import Enum
 
 from loguru import logger
 
-from structuring.prompt import build_question_plan_tool_spec
-from structuring.protocol import ExtractionResult, QuestionPlan, RequirementDocument
+from api.coordinator import ConversationCoordinator
+from structuring.agents import QuestionerAgent
+from structuring.protocol import ExtractionResult, QuestionPlan
 
 
 class StructuredConversationState(Enum):
     START = "start"
+    DRAFT_REQUIREMENT = "draft_requirement"
+    CONFIRM_REQUIREMENT = "confirm_requirement"
+    DRAFT_TEST = "draft_test"
+    CONFIRM_TEST = "confirm_test"
+    ARCHIVED = "archived"
     EXTRACTING = "extracting"
     NEED_MORE_INFO = "need_more_info"
     COMPLETE = "complete"
     INVALID = "invalid"
-    NO_SKILL_MATCH = "no_skill_match"
 
 
 class StructuredConversation:
     def __init__(self, engine, max_rounds: int = 5):
         self._engine = engine
         self._max_rounds = max_rounds
-        self._build_question_plan = self._build_question_plan_tool
-        self._state = StructuredConversationState.START
-        self._round = 0
-        self._skill_name: str | None = None
-        self._document: RequirementDocument | None = None
-        self._extraction: ExtractionResult | None = None
-        self._question_plan: QuestionPlan | None = None
-        self._history: list[dict] = []
-        self._similar_cases: list[dict] = []
+        self._questioner = QuestionerAgent(engine._ai) if hasattr(engine, "_ai") else None
+        self._coordinator = ConversationCoordinator()
 
     @property
     def state(self) -> StructuredConversationState:
-        return self._state
+        return StructuredConversationState(self._coordinator.context.stage)
 
     @property
     def round(self) -> int:
-        return self._round
+        return self._coordinator.context.round
 
     @property
-    def document(self) -> RequirementDocument | None:
-        return self._document
+    def document(self):
+        return self._coordinator.context.document
 
     @property
-    def extraction(self) -> ExtractionResult | None:
-        return self._extraction
+    def extraction(self):
+        return self._coordinator.context.extraction
 
     @property
-    def question_plan(self) -> QuestionPlan | None:
-        return self._question_plan
+    def question_plan(self):
+        return self._coordinator.context.question_plan
 
     @property
     def llm_raw_response(self) -> str | None:
-        if self._extraction is None:
-            return None
-        return self._extraction.raw_response
+        extraction = self._coordinator.context.extraction
+        return extraction.raw_response if extraction is not None else None
 
     @property
     def llm_parse_error(self) -> str | None:
-        if self._extraction is None:
-            return None
-        return self._extraction.parse_error
+        extraction = self._coordinator.context.extraction
+        return extraction.parse_error if extraction is not None else None
 
     def handle_input(self, user_input: str) -> dict:
-        self._round += 1
-        self._history.append({"role": "user", "content": user_input})
-        logger.info(f"structured conversation round={self._round} state={self._state.value}")
+        self._coordinator.record_user_input(user_input)
+        logger.info(f"structured conversation round={self.round} state={self.state.value}")
 
-        if self._state in (StructuredConversationState.START, StructuredConversationState.NO_SKILL_MATCH):
-            return self._handle_first_input(user_input)
-        if self._state in (StructuredConversationState.EXTRACTING, StructuredConversationState.NEED_MORE_INFO):
-            return self._handle_refine(user_input)
-        return self._build_response("当前已完成，无需继续补充", StructuredConversationState.COMPLETE)
+        action = self._coordinator.turn_action()
+        handlers = {
+            "handle_first_input": self._handle_first_input,
+            "handle_refine": self._handle_refine,
+        }
+        handler = handlers.get(action)
+        if handler is not None:
+            return handler(user_input)
+        return self._build_response("current session is complete", StructuredConversationState.COMPLETE)
 
     def _handle_first_input(self, user_input: str) -> dict:
-        try:
-            document, skill_name, extraction = self._engine.process_structured(user_input)
-        except ValueError:
-            self._state = StructuredConversationState.NO_SKILL_MATCH
-            return self._build_response("未识别到可匹配的 skill，请再补充一些业务细节", StructuredConversationState.NO_SKILL_MATCH)
+        document, skill_name, extraction = self._engine.process_structured(user_input)
 
-        self._document = document
-        self._skill_name = skill_name
-        self._extraction = extraction
+        self._coordinator.update_extraction(skill_name, document, extraction)
 
-        if extraction.status.value == "invalid":
-            self._state = StructuredConversationState.INVALID
+        next_state = self._coordinator.advance_for_extraction(extraction)
+
+        if next_state == "invalid":
             return self._build_response(
                 self._format_invalid_message(extraction),
                 StructuredConversationState.INVALID,
@@ -96,48 +90,71 @@ class StructuredConversation:
                 extraction=extraction,
             )
 
-        if extraction.status.value == "complete":
-            self._state = StructuredConversationState.COMPLETE
+        if next_state == "complete":
             return self._build_response(
-                "结构化抽取完成",
+                "structured extraction complete",
                 StructuredConversationState.COMPLETE,
                 document=document,
                 extraction=extraction,
             )
 
-        self._state = StructuredConversationState.NEED_MORE_INFO
-        self._question_plan = self._build_question_plan(extraction)
-        message = self._format_questions(self._question_plan)
+        plan = self._build_question_plan(extraction)
+        self._coordinator.update_question_plan(plan)
+        message = self._format_questions(plan)
         return self._build_response(
             message,
             StructuredConversationState.NEED_MORE_INFO,
             document=document,
             extraction=extraction,
-            question_plan=self._question_plan,
+            question_plan=plan,
         )
 
     def _handle_refine(self, user_input: str) -> dict:
-        if self._round > self._max_rounds:
-            self._state = StructuredConversationState.COMPLETE
+        if self.round > self._max_rounds:
+            self._coordinator.set_stage(StructuredConversationState.COMPLETE.value)
             return self._build_response(
-                "已达到最大轮次，先结束本轮补问",
+                "max rounds reached, closing this session",
                 StructuredConversationState.COMPLETE,
-                document=self._document,
+                document=self.document,
             )
 
-        if not self._skill_name or self._extraction is None:
-            self._state = StructuredConversationState.NO_SKILL_MATCH
+        extraction_state = self._coordinator.context.extraction
+        skill_name = self._coordinator.context.skill_name
+        if extraction_state is None:
+            document, skill_name, extraction = self._engine.process_structured(user_input)
+            self._coordinator.update_extraction(skill_name, document, extraction)
+            next_state = self._coordinator.advance_for_extraction(extraction)
+            if next_state == "complete":
+                return self._build_response(
+                    "structured extraction complete",
+                    StructuredConversationState.COMPLETE,
+                    document=document,
+                    extraction=extraction,
+                )
+            if next_state == "invalid":
+                return self._build_response(
+                    self._format_invalid_message(extraction),
+                    StructuredConversationState.INVALID,
+                    document=document,
+                    extraction=extraction,
+                )
+            plan = self._build_question_plan(extraction)
+            self._coordinator.update_question_plan(plan)
+            message = self._format_questions(plan)
             return self._build_response(
-                "当前没有可继续补全的 skill 上下文，请重新开始",
-                StructuredConversationState.NO_SKILL_MATCH,
+                message,
+                StructuredConversationState.NEED_MORE_INFO,
+                document=document,
+                extraction=extraction,
+                question_plan=plan,
             )
 
-        extraction = self._engine.refine_structured(user_input, self._skill_name, self._extraction.raw_fields)
-        self._extraction = extraction
-        self._document = extraction.document
+        extraction = self._engine.refine_structured(user_input, skill_name, extraction_state)
+        self._coordinator.update_extraction(skill_name, extraction.document, extraction)
 
-        if extraction.status.value == "invalid":
-            self._state = StructuredConversationState.INVALID
+        next_state = self._coordinator.advance_for_extraction(extraction)
+
+        if next_state == "invalid":
             return self._build_response(
                 self._format_invalid_message(extraction),
                 StructuredConversationState.INVALID,
@@ -145,40 +162,50 @@ class StructuredConversation:
                 extraction=extraction,
             )
 
-        if extraction.status.value == "complete":
-            self._state = StructuredConversationState.COMPLETE
+        if next_state == "complete":
             return self._build_response(
-                "结构化抽取完成",
+                "structured extraction complete",
                 StructuredConversationState.COMPLETE,
                 document=extraction.document,
                 extraction=extraction,
             )
 
-        self._state = StructuredConversationState.NEED_MORE_INFO
-        self._question_plan = self._build_question_plan(extraction)
-        message = self._format_questions(self._question_plan)
+        plan = self._build_question_plan(extraction)
+        self._coordinator.update_question_plan(plan)
+        message = self._format_questions(plan)
         return self._build_response(
             message,
             StructuredConversationState.NEED_MORE_INFO,
             document=extraction.document,
             extraction=extraction,
-            question_plan=self._question_plan,
+            question_plan=plan,
         )
 
     def _build_question_plan(self, extraction: ExtractionResult) -> QuestionPlan | None:
         missing = extraction.missing_fields
         if not missing:
             return None
-        questions = []
-        for field in missing[:3]:
-            questions.append(
-                {
-                    "field": field.path,
-                    "question": f"请补充 {field.path} 的具体内容",
-                    "reason": field.reason,
-                    "priority": field.priority.value,
-                }
-            )
+
+        plan_context = self._coordinator.build_turn_context(self._coordinator.context.last_user_input or "")
+        if self._questioner is not None:
+            plan = self._questioner.plan(plan_context)
+            filtered = self._coordinator.dedupe_questions([q.model_dump() for q in plan.questions])
+            if len(filtered) != len(plan.questions):
+                plan = QuestionPlan.model_validate({**plan.model_dump(), "questions": filtered})
+            self._coordinator.remember_questions([q["question"] for q in filtered])
+            return plan
+
+        questions = [
+            {
+                "field": field.path,
+                "question": f"Please provide details for {field.path}",
+                "reason": field.reason,
+                "priority": field.priority.value,
+            }
+            for field in missing[:3]
+        ]
+        questions = self._coordinator.dedupe_questions(questions)
+        self._coordinator.remember_questions([q["question"] for q in questions])
         return QuestionPlan.model_validate(
             {
                 "status": "need_more_info",
@@ -189,8 +216,8 @@ class StructuredConversation:
 
     def _format_questions(self, plan: QuestionPlan | None) -> str:
         if not plan or not plan.questions:
-            return "结构化抽取完成"
-        lines = ["当前还需要补充以下信息："]
+            return "structured extraction complete"
+        lines = ["The current request still needs the following details:"]
         for idx, q in enumerate(plan.questions, 1):
             lines.append(f"{idx}. {q.question}")
         return "\n".join(lines)
@@ -199,62 +226,25 @@ class StructuredConversation:
         self,
         message: str,
         state: StructuredConversationState,
-        document: RequirementDocument | None = None,
+        document=None,
         extraction: ExtractionResult | None = None,
         question_plan: QuestionPlan | None = None,
     ) -> dict:
-        self._history.append({"role": "assistant", "content": message})
+        self._coordinator.record_assistant_message(message)
         return {
             "state": state,
             "message": message,
-            "document": document or self._document,
-            "extraction": extraction or self._extraction,
-            "question_plan": question_plan or self._question_plan,
-            "similar_cases": self._similar_cases,
+            "document": document or self.document,
+            "extraction": extraction or self.extraction,
+            "question_plan": question_plan or self.question_plan,
+            "similar_cases": self._coordinator.context.similar_cases,
         }
 
     def _format_invalid_message(self, extraction: ExtractionResult) -> str:
-        parts = ["模型输出未解析成有效 JSON，已保留原始响应供排查。"]
+        parts = ["model output could not be parsed into valid JSON"]
         if extraction.parse_error:
-            parts.append(f"解析错误：{extraction.parse_error}")
+            parts.append(f"parse error: {extraction.parse_error}")
         return "\n".join(parts)
-
-
-    def _build_question_plan_tool(self, extraction: ExtractionResult) -> QuestionPlan | None:
-        missing = extraction.missing_fields
-        if not missing:
-            return None
-
-        planned_questions = []
-        for field in missing[:3]:
-            planned_questions.append(
-                {
-                    "field": field.path,
-                    "question": f"请补充 {field.path} 的具体内容",
-                    "reason": field.reason,
-                    "priority": field.priority.value,
-                }
-            )
-
-        payload = {
-            "status": "need_more_info",
-            "missing_fields": [field.model_dump() for field in missing],
-            "questions": planned_questions,
-        }
-        tool_spec = build_question_plan_tool_spec()
-        if hasattr(self._engine._ai, "chat_with_tool"):
-            trace = self._engine._ai.chat_with_tool(
-                [
-                    {"role": "system", "content": "Generate question plan JSON from missing fields."},
-                    {"role": "user", "content": str(payload)},
-                ],
-                tool_name=tool_spec["name"],
-                tool_description=tool_spec["description"],
-                tool_parameters=tool_spec["parameters"],
-            )
-            if isinstance(trace.parsed, dict):
-                payload = trace.parsed
-        return QuestionPlan.model_validate(payload)
 
 
 __all__ = ["StructuredConversation", "StructuredConversationState"]

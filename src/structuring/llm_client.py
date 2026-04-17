@@ -239,6 +239,14 @@ class LLMClient:
             llm_logger.error(error_msg)
             raise
 
+    def instructor_client(self):
+        from instructor import from_openai
+
+        return from_openai(self._client)
+
+    def instructor_max_tokens(self) -> int:
+        return int(getattr(self, "_instructor_max_tokens", 4096))
+
     def extract_json(self, messages: list[dict], temperature: float = 0.1) -> dict:
         return self.extract_json_with_trace(messages, temperature=temperature).parsed
 

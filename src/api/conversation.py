@@ -79,6 +79,7 @@ class Conversation:
 
     def _handle_first_input(self, user_input: str) -> dict:
         """首轮输入: 匹配 skill + 提取字段"""
+        # Legacy conversation flow keeps the old engine envelope for compatibility.
         result = self._engine.process(user_input)
 
         if result["status"] == "no_skill_matched":

@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from structuring.schema import RequirementDocument
+from structuring.schema import RequirementDraft, RequirementDocument
 
 
 class WorkflowStatus(str, Enum):
@@ -22,12 +22,30 @@ class PriorityLevel(str, Enum):
     low = "low"
 
 
+class PendingItemStatus(str, Enum):
+    missing = "missing"
+    provided = "provided"
+    validated = "validated"
+    blocked = "blocked"
+
+
 class MissingField(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: str = Field(min_length=1)
     reason: str = Field(min_length=1)
     priority: PriorityLevel = PriorityLevel.high
+
+
+class PendingItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+    status: PendingItemStatus = PendingItemStatus.missing
+    reason: str = Field(min_length=1)
+    priority: PriorityLevel = PriorityLevel.medium
+    source: str = Field(default="extraction")
+    blocking_by: list[str] = Field(default_factory=list)
 
 
 class QuestionItem(BaseModel):
@@ -57,7 +75,7 @@ class ExtractionResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: WorkflowStatus
-    document: RequirementDocument
+    document: RequirementDraft | RequirementDocument
     raw_fields: dict[str, object] = Field(default_factory=dict)
     missing_fields: list[MissingField] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
@@ -125,7 +143,7 @@ class PromptContext(BaseModel):
 
     skill_name: str = Field(min_length=1)
     skill_spec: dict
-    current_document: RequirementDocument | None = None
+    current_document: RequirementDraft | RequirementDocument | None = None
     missing_fields: list[MissingField] = Field(default_factory=list)
     conversation_history: list[ConversationTurn] = Field(default_factory=list)
     similar_cases: list[dict] = Field(default_factory=list)
@@ -136,6 +154,8 @@ __all__ = [
     "ExtractionResult",
     "MissingField",
     "PriorityLevel",
+    "PendingItem",
+    "PendingItemStatus",
     "PromptContext",
     "QuestionItem",
     "QuestionPlan",

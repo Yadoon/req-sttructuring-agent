@@ -56,6 +56,9 @@ def test_tool_specs_track_protocol_models():
     assert question_spec["name"] == "build_question_plan"
     assert "properties" in extraction_spec["parameters"]
     assert "properties" in question_spec["parameters"]
+    assert "document" in extraction_spec["parameters"]["properties"]
+    assert "missing_fields" in extraction_spec["parameters"]["properties"]
+    assert "document" in extraction_spec["parameters"]["required"]
 
 
 def test_provider_alias_defaults_to_anthropic_support():

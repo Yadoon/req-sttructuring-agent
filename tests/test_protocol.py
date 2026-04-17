@@ -8,8 +8,9 @@ from structuring.protocol import (
     ValidationResult,
     WorkflowStatus,
 )
-from structuring.schema import RequirementDocument
+from structuring.schema import RequirementDocument, RequirementDraft
 from structuring import StructuringEngine
+from structuring.prompt import build_extraction_prompt
 
 
 def _document_payload():
@@ -128,6 +129,31 @@ def test_prompt_context_keeps_state_together():
     assert ctx.skill_name == "gift_pack"
     assert isinstance(ctx.current_document, RequirementDocument)
     assert ctx.conversation_history[0].role == "user"
+
+
+def test_extraction_prompt_includes_current_document_context():
+    ctx = PromptContext.model_validate(
+        {
+            "skill_name": "gift_pack",
+            "skill_spec": {"goal": "extract gift pack requirements"},
+            "current_document": _document_payload(),
+            "missing_fields": [
+                {"path": "test_cases", "reason": "Need at least one case"}
+            ],
+            "conversation_history": [
+                {"role": "user", "content": "补充：基础奖励是100元宝"}
+            ],
+            "similar_cases": [],
+        }
+    )
+
+    messages = build_extraction_prompt(ctx)
+
+    assert len(messages) == 2
+    assert messages[1]["role"] == "user"
+    assert "Current structured document" in messages[1]["content"]
+    assert '"requirement_id": "REQ-001"' in messages[1]["content"]
+    assert "Latest user input" in messages[1]["content"]
 
 
 def test_conversation_turn_rejects_invalid_role():

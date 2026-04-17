@@ -401,6 +401,17 @@ button:disabled {
   font-size: 13px;
 }
 
+.pending-meta {
+  display: inline-block;
+  margin-right: 10px;
+  margin-top: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .summary-pill {
   flex: none;
   padding: 4px 8px;
@@ -417,6 +428,18 @@ button:disabled {
   display: grid;
   gap: 8px;
   padding-top: 4px;
+}
+.summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 6px;
+}
+
+.summary-actions button {
+  padding: 8px 12px;
+  border-radius: 999px;
+  font-size: 12px;
 }
 
 .summary-subhead {

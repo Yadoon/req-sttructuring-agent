@@ -9,8 +9,9 @@ from loguru import logger
 
 
 class SkillManager:
-    def __init__(self, skills_dir: str | Path | None = None):
+    def __init__(self, skills_dir: str | Path | None = None, disabled_skills: list[str] | None = None):
         self._skills_dir = Path(skills_dir or Path(__file__).parent / "definitions")
+        self._disabled_skills = set(disabled_skills or [])
         self._skills: dict[str, dict] = {}
         self._protocols: dict[str, dict] = {}
         self._load_skills()
@@ -38,6 +39,9 @@ class SkillManager:
                     continue
 
                 name = data.get("skill", path.stem)
+                if name in self._disabled_skills:
+                    logger.debug(f"Skipping disabled skill: {name}")
+                    continue
                 self._apply_protocol_defaults(name, data)
                 self._skills[name] = data
                 logger.debug(f"Loaded skill: {name}")
@@ -69,18 +73,42 @@ class SkillManager:
         return self._protocols.get(skill_name, {})
 
     def match(self, text: str) -> list[dict]:
-        matches = []
-        for name, skill in self._skills.items():
-            aliases = skill.get("aliases", [name]) + skill.get("protocol_aliases", [])
-            if any(alias and alias in text for alias in aliases):
-                matches.append(skill)
-        return matches
+        scored = self._score_skills(text)
+        return [skill for _, skill in scored]
+
+    def best_match(self, text: str, min_score: int = 12, min_margin: int = 3) -> dict | None:
+        scored = self._score_skills(text)
+        if not scored:
+            return None
+        top_score = scored[0][0]
+        second_score = scored[1][0] if len(scored) > 1 else 0
+        if top_score < min_score or top_score - second_score < min_margin:
+            return None
+        return scored[0][1]
+
+    def suggest_skill(self, text: str, min_score: int = 12, min_margin: int = 3) -> dict | None:
+        scored = self._score_skills(text)
+        if not scored:
+            return None
+        top_score = scored[0][0]
+        second_score = scored[1][0] if len(scored) > 1 else 0
+        if top_score < min_score or top_score - second_score < min_margin:
+            return None
+        skill = scored[0][1]
+        return {
+            "skill": skill["skill"],
+            "score": top_score,
+            "matched_aliases": self._matched_aliases(text, skill),
+            "skill_spec": skill,
+        }
 
     def get(self, name: str) -> dict | None:
+        if name in self._disabled_skills:
+            return None
         return self._skills.get(name)
 
     def list_skills(self) -> list[str]:
-        return list(self._skills.keys())
+        return [name for name in self._skills.keys() if name not in self._disabled_skills]
 
     def get_required_fields(self, skill_name: str) -> list[dict]:
         skill = self._skills.get(skill_name)
@@ -106,6 +134,35 @@ class SkillManager:
             if val is None:
                 missing.append(field)
         return missing
+
+    def _score_match(self, text: str, aliases: list[str]) -> int:
+        score = 0
+        for alias in aliases:
+            if not alias:
+                continue
+            if text == alias:
+                score += 100
+            elif alias in text:
+                score += (10 + len(alias)) * max(1, text.count(alias))
+            elif text in alias:
+                score += 5 + len(text)
+        return score
+
+    def _matched_aliases(self, text: str, skill: dict) -> list[str]:
+        aliases = skill.get("aliases", [skill["skill"]]) + skill.get("protocol_aliases", [])
+        return [alias for alias in aliases if alias and (text == alias or alias in text or text in alias)]
+
+    def _score_skills(self, text: str) -> list[tuple[int, dict]]:
+        scored: list[tuple[int, dict]] = []
+        for name, skill in self._skills.items():
+            if name in self._disabled_skills:
+                continue
+            aliases = skill.get("aliases", [name]) + skill.get("protocol_aliases", [])
+            score = self._score_match(text, aliases)
+            if score > 0:
+                scored.append((score, skill))
+        scored.sort(key=lambda item: (item[0], -len(item[1].get("fields", []))), reverse=True)
+        return scored
 
 
 __all__ = ["SkillManager"]

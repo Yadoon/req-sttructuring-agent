@@ -1,7 +1,8 @@
-const state = {
+﻿const state = {
   sessionId: null,
   apiBase: "http://127.0.0.1:8000",
   lastPayload: null,
+  lastActionError: null,
   loading: false,
   sessions: [],
   showArchived: false,
@@ -27,6 +28,15 @@ function setLoading(isLoading, text = "加载中...") {
   buttons.forEach((button) => {
     button.disabled = isLoading;
   });
+}
+
+async function withLoading(text, task) {
+  setLoading(true, text);
+  try {
+    return await task();
+  } finally {
+    setLoading(false);
+  }
 }
 
 function updateHeader(data = {}) {
@@ -131,6 +141,7 @@ function clearCurrentEditors() {
 function resetSessionView() {
   state.sessionId = null;
   state.lastPayload = null;
+  state.lastActionError = null;
   state.loading = false;
   clearCurrentEditors();
   el("history").innerHTML = "";
@@ -182,7 +193,7 @@ function createSessionCard(session) {
   item.innerHTML = `
     <span class="session-top">
       <span class="title">${escapeHtml(session.title)}</span>
-      <span class="delete" title="${session.archived ? "恢复" : "归档"}">${session.archived ? "↩" : "×"}</span>
+      <span class="delete" title="${session.archived ? "恢复" : "归档"}">${session.archived ? "↺" : "×"}</span>
     </span>
     <span class="meta">${escapeHtml(session.sessionId)}</span>
     <span class="meta">${escapeHtml(session.status)}${session.skillName ? ` / ${escapeHtml(session.skillName)}` : ""}</span>
@@ -253,18 +264,69 @@ async function requestJson(url, options = {}) {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(payload.detail || `HTTP ${response.status}`);
+    const error = new Error(payload.message || payload.detail || `HTTP ${response.status}`);
+    error.status = response.status;
+    error.payload = payload;
+    throw error;
   }
   return payload;
 }
 
-async function withLoading(text, fn) {
-  setLoading(true, text);
-  try {
-    return await fn();
-  } finally {
-    setLoading(false);
-  }
+function formatActionError(error) {
+  const payload = error?.payload || {};
+  const message = payload.message || error?.message || "操作失败";
+  const details = Array.isArray(payload.details) ? payload.details : [];
+  if (!details.length) return message;
+  const lines = details.map((item) => {
+    const path = item?.path || "unknown";
+    const reason = item?.message || "unknown error";
+    return `- ${path}: ${reason}`;
+  });
+  return `${message}\n${lines.join("\n")}`;
+}
+
+async function invokeSessionAction(path, loadingText, successMessage) {
+  await withLoading(loadingText, async () => {
+    if (!state.sessionId) {
+      appendSystem("??????????");
+      return;
+    }
+    const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/${path}`, {
+      method: "POST",
+    });
+    state.lastPayload = payload;
+    state.lastActionError = null;
+    updateHeader(payload);
+    renderStructuredView(payload);
+    appendSystem(successMessage);
+    upsertSessionSummary({
+      sessionId: state.sessionId,
+      title: state.sessions.find((item) => item.sessionId === state.sessionId)?.title || state.sessionId,
+      status: payload.status,
+      skillName: payload.skill_name,
+      updatedAt: new Date().toISOString(),
+    });
+  });
+}
+
+function handleResultActionClick(event) {
+  const target = event.target.closest("[data-session-action]");
+  if (!target) return;
+  const action = target.dataset.sessionAction;
+  const mapping = {
+    "confirm-requirement": ["?????...", "?????"],
+    "reopen-requirement": ["?????...", "???????????"],
+    "confirm-test": ["?????...", "?????"],
+    "reopen-test": ["?????...", "???????????"],
+    "archive": ["???...", "?????"],
+  };
+  const entry = mapping[action];
+  if (!entry) return;
+  invokeSessionAction(action, entry[0], entry[1]).catch((err) => {
+    state.lastActionError = err?.payload || null;
+    renderStructuredView(state.lastPayload);
+    appendSystem(formatActionError(err));
+  });
 }
 
 function renderCompletionSummary(payload) {
@@ -274,6 +336,7 @@ function renderCompletionSummary(payload) {
   const logic = Array.isArray(document.derived_logic) ? document.derived_logic.length : 0;
   const cases = Array.isArray(document.test_cases) ? document.test_cases.length : 0;
   const missing = Array.isArray(extraction.missing_fields) ? extraction.missing_fields.length : 0;
+  const pendingItems = Array.isArray(payload?.pending_items) ? payload.pending_items : [];
 
   return `
     <div class="result-summary">
@@ -290,6 +353,7 @@ function renderCompletionSummary(payload) {
       <div class="summary-note">
         ${facts > 0 || logic > 0 || cases > 0 ? "本轮已经收敛到结构化结果。下方 JSON 可展开查看完整文档。" : "当前文档结构完整，但内容仍然很少，建议继续补充业务规则。"}
       </div>
+      ${renderPendingItemsSection(pendingItems)}
     </div>
   `;
 }
@@ -313,10 +377,102 @@ function renderInvalidSummary(payload) {
   `;
 }
 
+function renderPendingItemsSection(items) {
+  const pendingItems = Array.isArray(items) ? items : [];
+  const blockingItems = normalizeBlockingItems(state.lastActionError);
+  const mergedItems = dedupePendingItems([...blockingItems, ...pendingItems]);
+  const stage = String(state.lastPayload?.status || "");
+  const actionButtons = [];
+
+  if (stage === "need_more_info" || stage === "draft_requirement") {
+    actionButtons.push(`<button type="button" data-session-action="confirm-requirement">????</button>`);
+  } else if (stage === "confirm_requirement") {
+    actionButtons.push(`<button class="ghost" type="button" data-session-action="reopen-requirement">????</button>`);
+    actionButtons.push(`<button type="button" data-session-action="confirm-test">????</button>`);
+  } else if (stage === "draft_test") {
+    actionButtons.push(`<button class="ghost" type="button" data-session-action="reopen-requirement">????</button>`);
+    actionButtons.push(`<button type="button" data-session-action="confirm-test">????</button>`);
+  } else if (stage === "confirm_test") {
+    actionButtons.push(`<button class="ghost" type="button" data-session-action="reopen-test">????</button>`);
+    actionButtons.push(`<button type="button" data-session-action="archive">??</button>`);
+  }
+
+  const actionBar = actionButtons.length ? `
+    <div class="summary-actions">
+      ${actionButtons.join("")}
+    </div>
+  ` : "";
+
+  if (!mergedItems.length) {
+    return `
+      <div class="summary-section">
+        <div class="summary-subhead">Pending Items</div>
+        ${actionBar}
+        <div class="summary-note">?????????</div>
+      </div>
+    `;
+  }
+
+  const cards = mergedItems.map((item) => {
+    const path = item.path || "unknown";
+    const status = item.status || "missing";
+    const reason = item.reason || "";
+    const priority = item.priority || "";
+    const source = item.source || "";
+    const blockingBy = Array.isArray(item.blocking_by) ? item.blocking_by : [];
+    return `
+      <li class="summary-card">
+        <div class="summary-card-head">
+          <span class="summary-card-title">${escapeHtml(path)}</span>
+          <span class="summary-pill">${escapeHtml(status)}</span>
+        </div>
+        <div class="summary-card-body">${escapeHtml(reason || "Pending item")}</div>
+        <div class="summary-card-foot">
+          ${priority ? `<span class="pending-meta">priority: ${escapeHtml(priority)}</span>` : ""}
+          ${source ? `<span class="pending-meta">source: ${escapeHtml(source)}</span>` : ""}
+          ${blockingBy.length ? `<span class="pending-meta">blocking_by: ${escapeHtml(blockingBy.join(", "))}</span>` : ""}
+        </div>
+      </li>
+    `;
+  });
+
+  return `
+    <div class="summary-section">
+      <div class="summary-subhead">Pending Items</div>
+      ${actionBar}
+      <ul class="summary-list summary-cards">${cards.join("")}</ul>
+    </div>
+  `;
+}
+
+function normalizeBlockingItems(payload) {
+  const details = Array.isArray(payload?.details) ? payload.details : [];
+  return details.map((item) => ({
+    path: item?.path || "unknown",
+    status: "blocked",
+    reason: item?.message || payload?.message || "document is not confirmable yet",
+    priority: "high",
+    source: payload?.code || "confirmation",
+    blocking_by: [],
+  }));
+}
+
+function dedupePendingItems(items) {
+  const deduped = [];
+  const seen = new Set();
+  for (const item of items) {
+    const path = item?.path || "unknown";
+    if (seen.has(path)) continue;
+    seen.add(path);
+    deduped.push(item);
+  }
+  return deduped;
+}
+
 function renderNeedMoreSummary(payload) {
   const extraction = payload?.extraction || {};
   const questions = Array.isArray(payload?.question_plan?.questions) ? payload.question_plan.questions : [];
-  const missing = Array.isArray(extraction.missing_fields) ? extraction.missing_fields : [];
+  const pendingItems = Array.isArray(payload?.pending_items) ? payload.pending_items : [];
   const questionItems = questions.map((item) => {
     const field = item.field || "";
     const question = item.question || "";
@@ -333,20 +489,6 @@ function renderNeedMoreSummary(payload) {
       </li>
     `;
   });
-  const missingItems = missing.map((item) => {
-    const path = item.path || "";
-    const reason = item.reason || "";
-    const priority = item.priority || "";
-    return `
-      <li class="summary-card">
-        <div class="summary-card-head">
-          <span class="summary-card-title">${escapeHtml(path || "未命名字段")}</span>
-          ${priority ? `<span class="summary-pill">${escapeHtml(priority)}</span>` : ""}
-        </div>
-        <div class="summary-card-body">${escapeHtml(reason || "Missing required field")}</div>
-      </li>
-    `;
-  });
   return `
     <div class="result-summary">
       <div class="summary-head">
@@ -357,14 +499,11 @@ function renderNeedMoreSummary(payload) {
         <div class="summary-subhead">追问</div>
         <ul class="summary-list summary-cards">${questionItems.join("") || "<li>暂无追问</li>"}</ul>
       </div>
-      <div class="summary-section">
-        <div class="summary-subhead">缺失字段</div>
-        <ul class="summary-list summary-cards">${missingItems.join("") || "<li>暂无缺失字段</li>"}</ul>
-      </div>
+      ${renderPendingItemsSection(pendingItems)}
       <div class="summary-section">
         <div class="summary-subhead">结构化摘要</div>
         <div class="summary-note">
-          当前会话已补充信息，正在等待下一轮确认或继续补充。
+          当前会话已补充部分信息，正在等待下一轮确认或继续补充。
         </div>
       </div>
     </div>
@@ -415,6 +554,7 @@ async function createSession() {
 
     state.sessionId = payload.session_id;
     state.lastPayload = payload;
+    state.lastActionError = null;
     updateHeader(payload);
     renderStructuredView(payload);
     appendBubble("user", "需求", text);
@@ -449,6 +589,7 @@ async function sendMessage() {
     });
 
     state.lastPayload = payload;
+    state.lastActionError = null;
     updateHeader(payload);
     renderStructuredView(payload);
     appendBubble("user", "补充", text);
@@ -474,6 +615,7 @@ async function refreshSession() {
     }
     const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}`);
     state.lastPayload = payload;
+    state.lastActionError = null;
     updateHeader(payload);
     renderStructuredView(payload);
     appendSystem(`已刷新会话 ${state.sessionId}`);
@@ -497,6 +639,7 @@ async function closeSession() {
       method: "POST",
     });
     state.lastPayload = payload;
+    state.lastActionError = null;
     updateHeader(payload);
     renderJson(payload);
     appendSystem(`会话 ${state.sessionId} 已关闭`);
@@ -515,6 +658,7 @@ async function switchSession(sessionId) {
     const payload = await requestJson(`${state.apiBase}/sessions/${sessionId}`);
     state.sessionId = sessionId;
     state.lastPayload = payload;
+    state.lastActionError = null;
     el("history").innerHTML = "";
     updateHeader(payload);
     renderStructuredView(payload);
@@ -538,6 +682,10 @@ function bindEvents() {
     state.archivedPanelCollapsed = !state.archivedPanelCollapsed;
     renderSessionList();
   });
+  const resultHost = el("result");
+  if (resultHost) {
+    resultHost.addEventListener("click", handleResultActionClick);
+  }
   el("initialText").addEventListener("input", () =>
     writeDraft(state.sessionId || "__new__", { initialText: el("initialText").value })
   );

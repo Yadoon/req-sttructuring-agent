@@ -180,6 +180,22 @@ class AuditReport(BaseModel):
     issues: list[AuditIssue] = Field(default_factory=list)
 
 
+class RequirementDraft(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    schema_version: str = Field(default="draft")
+    activity: dict | None = None
+    checkin: dict | None = None
+    time: dict | None = None
+    eligibility: dict | None = None
+    participation: dict | None = None
+    exception_rules: list[dict] = Field(default_factory=list)
+    data_requirements: dict | None = None
+    source_facts: list[dict] = Field(default_factory=list)
+    derived_logic: list[dict] = Field(default_factory=list)
+    test_cases: list[dict] = Field(default_factory=list)
+
+
 class RequirementDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -220,7 +236,9 @@ __all__ = [
     "FactType",
     "LogicType",
     "Priority",
+    "RequirementDraft",
     "RequirementDocument",
+    "requirement_confirmation_details",
     "Rule",
     "SourceFact",
     "StateChange",
@@ -231,3 +249,53 @@ __all__ = [
     "TestStep",
     "TestType",
 ]
+
+
+def materialize_requirement_document(document: RequirementDraft | RequirementDocument) -> RequirementDocument:
+    if isinstance(document, RequirementDocument):
+        return document
+
+    payload = document.model_dump()
+    normalized = {
+        "schema_version": payload.get("schema_version", "1.0"),
+        "metadata": payload.get("metadata"),
+        "source_facts": payload.get("source_facts", []),
+        "derived_logic": payload.get("derived_logic", []),
+        "test_cases": payload.get("test_cases", []),
+        "coverage": payload.get("coverage"),
+        "audit": payload.get("audit"),
+    }
+    return RequirementDocument.model_validate(normalized)
+
+
+def requirement_confirmation_details(
+    document: RequirementDraft | RequirementDocument | None,
+) -> list[dict]:
+    if document is None:
+        return [{"path": "document", "message": "no document available to confirm"}]
+
+    if isinstance(document, RequirementDocument):
+        return []
+
+    payload = document.model_dump(exclude_none=True)
+    meaningful_sections = [
+        "activity",
+        "checkin",
+        "time",
+        "eligibility",
+        "participation",
+        "exception_rules",
+        "data_requirements",
+        "source_facts",
+        "derived_logic",
+    ]
+    has_requirement_content = any(payload.get(section) for section in meaningful_sections)
+    if has_requirement_content:
+        return []
+
+    return [
+        {
+            "path": "document",
+            "message": "requirement draft has no confirmable requirement content",
+        }
+    ]

@@ -4,7 +4,18 @@ from __future__ import annotations
 
 import json
 
-from structuring.protocol import ExtractionResult, PromptContext, QuestionPlan
+from structuring.protocol import ExtractionResult, PromptContext, QuestionPlan, WorkflowStatus
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ExtractionToolResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: WorkflowStatus
+    document: dict
+    missing_fields: list[dict] = Field(default_factory=list)
+    confidence: float = Field(ge=0.0, le=1.0)
+    notes: list[str] = Field(default_factory=list)
 
 
 def build_extraction_prompt(
@@ -47,7 +58,7 @@ def build_validation_prompt(context: PromptContext, candidate_json: dict) -> lis
 
 def build_extraction_tool_spec() -> dict:
     """Return the Claude/OpenAI tool schema for structured extraction."""
-    schema = ExtractionResult.model_json_schema()
+    schema = ExtractionToolResult.model_json_schema()
     schema.pop("title", None)
     return {
         "name": "extract_requirement",
@@ -159,9 +170,17 @@ def _build_extraction_system_prompt(context: PromptContext) -> str:
 
 
 def _build_extraction_user_prompt(context: PromptContext) -> str:
+    current_document = ""
+    if context.current_document is not None:
+        current_document = (
+            "Current structured document:\n"
+            f"```json\n{json.dumps(context.current_document.model_dump(), ensure_ascii=False, indent=2)}\n```\n\n"
+        )
+
     return (
-        "请基于以上 skill 和上下文，抽取为结构化结果。\n\n"
-        f"原始输入:\n{_latest_user_input(context)}"
+        "Please extract a structured result based on the current skill and shared context.\n\n"
+        + current_document
+        + f"Latest user input:\n{_latest_user_input(context)}"
     )
 
 
