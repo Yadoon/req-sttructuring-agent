@@ -3,9 +3,8 @@ from structuring.llm_client import LLMClient
 from structuring.prompt import (
     build_atomic_action_plan_tool_spec,
     build_extraction_tool_spec,
-    build_question_plan_tool_spec,
 )
-from structuring.protocol import ExtractionResult, PendingItem, PendingItemStatus, PriorityLevel, QuestionPlan
+from structuring.protocol import ExtractionResult, PendingItem, PendingItemStatus
 
 
 def test_extraction_result_coerces_string_pending_items():
@@ -39,27 +38,12 @@ def test_extraction_result_coerces_string_pending_items():
     assert result.pending_items[0].status == PendingItemStatus.missing
 
 
-def test_question_plan_coerces_string_pending_items():
-    plan = QuestionPlan.model_validate(
-        {
-            "status": "need_more_info",
-            "pending_items": ["test_cases"],
-        }
-    )
-
-    assert plan.pending_items[0].path == "test_cases"
-    assert plan.pending_items[0].priority == PriorityLevel.high
-
-
 def test_tool_specs_track_protocol_models():
     extraction_spec = build_extraction_tool_spec()
-    question_spec = build_question_plan_tool_spec()
     atomic_spec = build_atomic_action_plan_tool_spec()
 
     assert extraction_spec["name"] == "extract_requirement"
-    assert question_spec["name"] == "build_question_plan"
     assert "properties" in extraction_spec["parameters"]
-    assert "properties" in question_spec["parameters"]
     assert "document" in extraction_spec["parameters"]["properties"]
     assert "pending_items" in extraction_spec["parameters"]["properties"]
     assert "document" in extraction_spec["parameters"]["required"]
@@ -101,7 +85,7 @@ def test_normalize_llm_keys_maps_pending_items_aliases():
 
 
 def test_atomic_action_plan_priority_level_is_exposed_in_schema():
-    question_spec = build_question_plan_tool_spec()
-    priority_schema = question_spec["parameters"]["$defs"]["PriorityLevel"]
+    pending_schema = PendingItem.model_json_schema()
+    priority_schema = pending_schema["$defs"]["PriorityLevel"]
 
     assert priority_schema["enum"] == ["critical", "high", "medium", "low"]

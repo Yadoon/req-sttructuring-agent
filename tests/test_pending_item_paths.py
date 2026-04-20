@@ -1,5 +1,5 @@
 from api.coordinator import ConversationCoordinator
-from structuring.protocol import ExtractionResult, QuestionPlan
+from structuring.protocol import ExtractionResult
 
 
 def _document_payload():
@@ -43,18 +43,3 @@ def test_pending_items_paths_are_canonicalized_from_extraction():
         "test_cases[0].title",
     ]
 
-
-def test_pending_items_paths_are_canonicalized_from_question_plan():
-    coordinator = ConversationCoordinator()
-    plan = QuestionPlan.model_validate(
-        {
-            "status": "need_more_info",
-            "pending_items": [
-                {"path": "TestCases[0].group", "reason": "missing case group"},
-            ],
-        }
-    )
-
-    coordinator.update_question_plan(plan)
-
-    assert coordinator.context.pending_items[0].path == "test_cases[0].tags"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -450,11 +450,13 @@ class RequirementDraft(BaseModel):
 
     schema_version: str = Field(default="draft")
     metadata: DraftMetadata | None = None
+    # 主业务事实与规则层。
     activity: ActivityInfoDraft | None = None
     checkin: CheckinInfoDraft | None = None
     time: TimeInfoDraft | None = None
     eligibility: EligibilityInfoDraft | None = None
     participation: ParticipationInfoDraft | None = None
+    # 业务例外层，记录规则之外的特殊分支，不是覆盖结果。
     exception_rules: list[ExceptionRuleDraft] = Field(default_factory=list)
     data_requirements: DataRequirementsDraft | None = None
     source_facts: list[SourceFactDraft] = Field(default_factory=list)
@@ -468,9 +470,11 @@ class RequirementDocument(BaseModel):
 
     schema_version: str = Field(default="1.0")
     metadata: dict
+    # 主事实与推导测试结构。
     source_facts: list[SourceFact] = Field(default_factory=list)
     derived_logic: list[DerivedLogic] = Field(default_factory=list)
     test_cases: list[TestCase] = Field(default_factory=list)
+    # 覆盖与审计层，记录质量问题，不是业务事实本身。
     coverage: CoverageReport | None = None
     audit: AuditReport | None = None
 
@@ -480,6 +484,109 @@ class RequirementDocument(BaseModel):
         if not value.strip():
             raise ValueError("schema_version cannot be empty")
         return value
+
+
+def merge_requirement_draft(base: RequirementDraft | RequirementDocument | None, patch: dict[str, Any]) -> RequirementDraft:
+    base_payload = base.model_dump() if base is not None else RequirementDraft().model_dump()
+    merged = _merge_dicts(base_payload, _sanitize_draft_patch(patch))
+    return RequirementDraft.model_validate(merged)
+
+
+def _merge_dicts(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in patch.items():
+        if value is None:
+            continue
+        if key in {"source_facts", "derived_logic", "test_cases", "atomic_action_plans"} and isinstance(value, list) and isinstance(merged.get(key), list):
+            merged[key] = _merge_list_items(merged[key], value, key)
+            continue
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_dicts(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _merge_list_items(base_items: list[Any], patch_items: list[dict[str, Any]], list_key: str) -> list[Any]:
+    identity_field = {
+        "source_facts": "fact_id",
+        "derived_logic": "logic_id",
+        "test_cases": "case_id",
+        "atomic_action_plans": "plan_id",
+    }.get(list_key)
+    if identity_field is None:
+        return list(patch_items)
+
+    merged = list(base_items)
+    index_by_id = {}
+    for idx, item in enumerate(base_items):
+        if isinstance(item, dict) and item.get(identity_field):
+            index_by_id[item[identity_field]] = idx
+
+    for patch_item in patch_items:
+        item_id = patch_item.get(identity_field)
+        if item_id and item_id in index_by_id:
+            idx = index_by_id[item_id]
+            base_item = base_items[idx] if isinstance(base_items[idx], dict) else {}
+            merged[idx] = _merge_dicts(base_item, patch_item)
+        else:
+            merged.append(patch_item)
+    return merged
+
+
+def _sanitize_draft_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(patch, dict):
+        return {}
+
+    allowed = {
+        "schema_version",
+        "metadata",
+        "activity",
+        "checkin",
+        "time",
+        "eligibility",
+        "participation",
+        "exception_rules",
+        "data_requirements",
+        "source_facts",
+        "derived_logic",
+        "test_cases",
+        "atomic_action_plans",
+    }
+    sanitized: dict[str, Any] = {}
+    for key, value in patch.items():
+        if key not in allowed or value is None:
+            continue
+        if key == "activity" and isinstance(value, dict):
+            sanitized[key] = _sanitize_model_patch(value, ActivityInfoDraft)
+        elif key == "checkin" and isinstance(value, dict):
+            sanitized[key] = _sanitize_model_patch(value, CheckinInfoDraft)
+        elif key == "time" and isinstance(value, dict):
+            sanitized[key] = _sanitize_model_patch(value, TimeInfoDraft)
+        elif key == "eligibility" and isinstance(value, dict):
+            sanitized[key] = _sanitize_model_patch(value, EligibilityInfoDraft)
+        elif key == "participation" and isinstance(value, dict):
+            sanitized[key] = _sanitize_model_patch(value, ParticipationInfoDraft)
+        elif key == "data_requirements" and isinstance(value, dict):
+            sanitized[key] = _sanitize_model_patch(value, DataRequirementsDraft)
+        elif key == "source_facts" and isinstance(value, list):
+            sanitized[key] = [_sanitize_model_patch(item, SourceFactDraft) for item in value if isinstance(item, dict)]
+        elif key == "derived_logic" and isinstance(value, list):
+            sanitized[key] = [_sanitize_model_patch(item, DerivedLogicDraft) for item in value if isinstance(item, dict)]
+        elif key == "test_cases" and isinstance(value, list):
+            sanitized[key] = [_sanitize_model_patch(item, TestCaseDraft) for item in value if isinstance(item, dict)]
+        elif key == "atomic_action_plans" and isinstance(value, list):
+            sanitized[key] = [_sanitize_model_patch(item, AtomicActionPlanDraft) for item in value if isinstance(item, dict)]
+        elif key == "metadata" and isinstance(value, dict):
+            sanitized[key] = _sanitize_model_patch(value, DraftMetadata)
+        else:
+            sanitized[key] = value
+    return sanitized
+
+
+def _sanitize_model_patch(payload: dict[str, Any], model_cls: type[BaseModel]) -> dict[str, Any]:
+    allowed_fields = set(model_cls.model_fields)
+    return {key: value for key, value in payload.items() if key in allowed_fields and value is not None}
 
     @field_validator("metadata")
     @classmethod

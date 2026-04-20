@@ -17,7 +17,6 @@ class _StubConversation:
         self.round = 1
         self.document = None
         self.extraction = None
-        self.question_plan = None
         context = type(
             "Context",
             (),
@@ -96,6 +95,61 @@ def test_session_response_exposes_pending_items():
     assert payload["pending_items"] == []
 
 
+def test_session_message_flow_keeps_previous_document_state():
+    session_store.clear()
+
+    class _TurnAI:
+        def __init__(self):
+            self.calls = 0
+
+        def chat_with_tool(self, messages, *, tool_name, tool_description, tool_parameters, temperature=0.3):
+            self.calls += 1
+            call_no = self.calls
+
+            class _Trace:
+                parsed = {
+                    "status": "need_more_info",
+                    "document": {
+                        "schema_version": "draft",
+                        "activity": {"name": "monthly gift pack"},
+                        "time": {"end": "tomorrow"} if call_no == 2 else {},
+                    },
+                    "pending_items": [] if call_no == 2 else [{"path": "time.end", "reason": "Need time"}],
+                    "confidence": 0.8,
+                    "notes": [],
+                }
+                raw_response = "{}"
+                parse_error = None
+
+            return _Trace()
+
+    from structuring import StructuringEngine
+    from api.conversation_structured import StructuredConversation
+
+    class _Skills:
+        def best_match(self, _):
+            return {"skill": "gift_pack", "target_schema": "RequirementDraft"}
+
+        def get(self, skill_name):
+            return {"skill": skill_name, "target_schema": "RequirementDraft"}
+
+        def get_pending_items(self, skill_name, extracted):
+            return []
+
+    class _Retriever:
+        def search(self, *args, **kwargs):
+            return []
+
+    convo = StructuredConversation(StructuringEngine(_Skills(), _Retriever(), _TurnAI(), {}), 5)
+    convo._questioner = None
+    convo.handle_input("activity name is monthly gift pack")
+    convo.handle_input("end time is tomorrow")
+    payload = convo.document.model_dump()
+
+    assert payload["activity"]["name"] == "monthly gift pack"
+    assert payload["time"]["end"] == "tomorrow"
+
+
 def test_pending_item_fields_are_exposed():
     from structuring.protocol import PendingItem, PendingItemStatus, PriorityLevel
 
@@ -104,7 +158,7 @@ def test_pending_item_fields_are_exposed():
         status=PendingItemStatus.blocked,
         reason="Need planner confirmation",
         priority=PriorityLevel.high,
-        source="question_plan",
+        source="pending_items",
         blocking_by=["time.timezone"],
     )
 
@@ -112,11 +166,13 @@ def test_pending_item_fields_are_exposed():
 
     assert data["path"] == "time.start"
     assert data["status"] == "blocked"
-    assert data["source"] == "question_plan"
+    assert data["source"] == "pending_items"
     assert data["blocking_by"] == ["time.timezone"]
 
 
 def test_confirmation_endpoints_exist():
+    session_store.clear()
+    session_store["sess_test"] = _StubConversation()
     session_store["sess_test"].document = RequirementDocument.model_validate(
         {
             "schema_version": "1.0",

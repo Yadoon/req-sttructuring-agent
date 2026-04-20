@@ -6,7 +6,7 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from structuring.protocol import PromptContext, QuestionPlan, WorkflowStatus
+from structuring.protocol import PromptContext, WorkflowStatus
 from structuring.schema import AtomicActionPlanDraft, RequirementDraft
 
 
@@ -40,13 +40,6 @@ def build_extraction_prompt(
     ]
 
 
-def build_question_plan_prompt(context: PromptContext) -> list[dict]:
-    return [
-        {"role": "system", "content": _build_question_plan_system_prompt(context)},
-        {"role": "user", "content": _build_question_plan_user_prompt(context)},
-    ]
-
-
 def build_validation_prompt(context: PromptContext, candidate_json: dict) -> list[dict]:
     user = (
         "Validate whether the following candidate result matches the schema and current skill constraints.\n\n"
@@ -64,16 +57,6 @@ def build_extraction_tool_spec() -> dict:
     return {
         "name": "extract_requirement",
         "description": "Extract a structured requirement document with pending item tracking.",
-        "parameters": schema,
-    }
-
-
-def build_question_plan_tool_spec() -> dict:
-    schema = QuestionPlan.model_json_schema()
-    schema.pop("title", None)
-    return {
-        "name": "build_question_plan",
-        "description": "Return the current pending items in a structured pending-items payload.",
         "parameters": schema,
     }
 
@@ -242,40 +225,6 @@ def _build_extraction_user_prompt(context: PromptContext) -> str:
     )
 
 
-def _build_question_plan_system_prompt(context: PromptContext) -> str:
-    skill = context.skill_spec
-    return (
-        "You are a structured follow-up planner.\n"
-        "Task: return the current pending items as the follow-up planning payload.\n"
-        "Do not invent new fields or free-form question text.\n"
-        "Use only the field name pending_items.\n"
-        "Each pending_items entry must use path / status / reason / priority / source / quality / details / blocking_by.\n"
-        "details should contain short evidence-like notes that explain why the item is ambiguous, conflicting, or underspecified.\n"
-        "blocking_by must be a list of strings; do not collapse multiple blockers into a single string.\n"
-        "quality must be one of clear / ambiguous / conflicting / underspecified.\n"
-        "Use ambiguous when the field has multiple possible interpretations.\n"
-        "Use conflicting when the input contains contradictory statements.\n"
-        "Use underspecified when the input is too sparse to determine the field precisely.\n"
-        "Use status only for workflow state: missing / provided / validated / blocked.\n"
-        "priority levels: critical / high / medium / low.\n\n"
-        "If the current scenario depends on navigation or entry conditions, ask for the current location, entry path, or other "
-        "preconditions before asking about deeper business details.\n\n"
-        f"skill: {context.skill_name}\n"
-        f"target_schema: {skill.get('target_schema', 'RequirementDocument')}\n"
-        f"question_order: {skill.get('question_order', [])}\n"
-        f"required_groups: {skill.get('required_groups', [])}\n\n"
-        "mapping_rule: prioritize missing facts first, then rule inputs, then test design inputs.\n\n"
-        "Output only JSON."
-    )
-
-
-def _build_question_plan_user_prompt(context: PromptContext) -> str:
-    return (
-        "Return the current pending items as the follow-up planning payload.\n"
-        f"pending_items:\n```json\n{json.dumps([m.model_dump() for m in context.pending_items], ensure_ascii=False, indent=2)}\n```"
-    )
-
-
 def _build_validation_system_prompt(context: PromptContext) -> str:
     skill = context.skill_spec
     return (
@@ -291,12 +240,18 @@ def _build_refine_system_prompt(context: PromptContext) -> str:
     skill = context.skill_spec
     return (
         "You are a structured requirement completer.\n"
-        "Only fill the currently pending items, keep existing values, do not rewrite the whole document.\n"
-        "If information is still missing, continue returning pending_items.\n\n"
+        "Treat the current_document as the base state and return only an incremental patch.\n"
+        "Do not rewrite the whole document or reset previously confirmed fields.\n"
+        "If information is still missing, return pending_items for the remaining gaps.\n"
+        "If a new value conflicts with an existing stable value, keep the conflict explicit instead of overwriting silently.\n\n"
         f"required_groups: {skill.get('required_groups', [])}\n"
         "mapping_rule: preserve SourceFact values; only derive DerivedLogic from grouped inputs.\n"
+        "When a field is ambiguous, set the matching pending_items entry quality to ambiguous.\n"
+        "When a field conflicts with existing content, set the matching pending_items entry quality to conflicting.\n"
+        "When a field is still underspecified, set the matching pending_items entry quality to underspecified.\n"
         "output_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after.\n"
-        "field_rule: use pending_items exactly.\n"
+        "field_rule: use document_patch and pending_items exactly.\n"
+        "document_patch should contain only the changed fields for this turn.\n"
         "pending_items item schema: {\"path\": string, \"status\": \"missing|provided|validated|blocked\", \"quality\": \"clear|ambiguous|conflicting|underspecified\", \"reason\": string, \"priority\": \"critical|high|medium|low\", \"source\": string, \"blocking_by\": array}; do not use field/name/suggested_question as top-level keys."
     )
 
@@ -356,8 +311,6 @@ __all__ = [
     "build_extraction_tool_spec",
     "build_atomic_action_plan_prompt",
     "build_atomic_action_plan_tool_spec",
-    "build_question_plan_prompt",
-    "build_question_plan_tool_spec",
     "build_refine_prompt",
     "build_validation_prompt",
 ]

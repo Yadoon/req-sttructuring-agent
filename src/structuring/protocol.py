@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import json
 from enum import Enum
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -48,8 +48,10 @@ class PendingItem(BaseModel):
     priority: PriorityLevel = PriorityLevel.medium
     source: str = Field(default="extraction")
     quality: PendingItemQuality = PendingItemQuality.clear
-    details: list[str] = Field(default_factory=list)
+    details: list[Any] = Field(default_factory=list)
     blocking_by: list[str] = Field(default_factory=list)
+    current: str | None = None
+    incoming: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -116,11 +118,15 @@ class ExtractionResult(BaseModel):
         return normalized
 
 
-class QuestionPlan(BaseModel):
+class RequirementPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: WorkflowStatus
+    document_patch: dict[str, Any] = Field(default_factory=dict)
     pending_items: list[PendingItem] = Field(default_factory=list)
+    conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    confidence: float = Field(ge=0.0, le=1.0)
 
     @field_validator("pending_items", mode="before")
     @classmethod
@@ -175,7 +181,7 @@ __all__ = [
     "PendingItemStatus",
     "PendingItemQuality",
     "PromptContext",
-    "QuestionPlan",
+    "RequirementPatch",
     "ValidationErrorItem",
     "ValidationResult",
     "ValidationWarningItem",

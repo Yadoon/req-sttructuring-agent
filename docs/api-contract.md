@@ -37,7 +37,6 @@ Important fields:
 - `similar_cases`: retrieved reference cases
 - `document`: the current unified `RequirementDocument`
 - `extraction`: the latest structured extraction result
-- `question_plan`: the latest follow-up question plan, if any
 
 The session payload is stage-aware:
 
@@ -54,7 +53,7 @@ It may contain:
 
 Each `pending_items` entry can also carry:
 
-- `source`: where this item came from, such as `extraction` or `question_plan`
+- `source`: where this item came from, such as `extraction` or `merge_overlay`
 - `blocking_by`: a list of other field paths that are preventing confirmation
 
 These fields are for coordination and UI display, not for replacing the normalized pending-item identity.

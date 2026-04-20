@@ -8,7 +8,7 @@ from typing import Iterable
 from pydantic import ValidationError
 
 from api.errors import ConfirmationConflictError
-from structuring.protocol import ConversationTurn, ExtractionResult, PendingItem, PendingItemStatus, PromptContext, QuestionPlan, RequirementDocument, RequirementDraft
+from structuring.protocol import ConversationTurn, ExtractionResult, PendingItem, PendingItemStatus, PromptContext, RequirementDocument, RequirementDraft
 from structuring.schema import materialize_requirement_document, requirement_confirmation_details
 
 
@@ -21,7 +21,6 @@ class SharedContext:
     document: RequirementDraft | RequirementDocument | None = None
     extraction: ExtractionResult | None = None
     pending_items: list[PendingItem] = field(default_factory=list)
-    question_plan: QuestionPlan | None = None
     conversation_history: list[dict] = field(default_factory=list)
     archive_state: str = "open"
     round: int = 0
@@ -30,8 +29,9 @@ class SharedContext:
 
 
 class ConversationCoordinator:
-    def __init__(self):
+    def __init__(self, skill_manager=None):
         self.context = SharedContext()
+        self._skill_manager = skill_manager
 
     def record_user_input(self, user_input: str) -> None:
         self.context.round += 1
@@ -49,32 +49,7 @@ class ConversationCoordinator:
         self.context.document = document
         self.context.extraction = extraction
         self.set_stage(extraction.status.value)
-        self.context.pending_items = [
-            PendingItem(
-                path=self._canonicalize_pending_path(item.path),
-                status=item.status,
-                reason=item.reason,
-                priority=item.priority,
-                source=item.source,
-                blocking_by=item.blocking_by,
-            )
-            for item in extraction.pending_items
-        ]
-
-    def update_question_plan(self, plan: QuestionPlan | None) -> None:
-        self.context.question_plan = plan
-        if plan is not None:
-            self.context.pending_items = [
-                PendingItem(
-                    path=self._canonicalize_pending_path(item.path),
-                    status=item.status,
-                    reason=item.reason,
-                    priority=item.priority,
-                    source=item.source,
-                    blocking_by=item.blocking_by,
-                )
-                for item in plan.pending_items
-            ]
+        self.context.pending_items = self._derive_pending_items(skill_name, document, extraction.pending_items)
 
     def archive(self) -> None:
         self.context.archive_state = "archived"
@@ -223,6 +198,123 @@ class ConversationCoordinator:
             )
             for item in details
         ]
+
+    def _derive_pending_items(
+        self,
+        skill_name: str,
+        document: RequirementDraft | RequirementDocument | None,
+        overlay_items: list[PendingItem] | list[dict] | None = None,
+    ) -> list[PendingItem]:
+        derived: list[PendingItem] = []
+        overlay_by_path: dict[str, PendingItem] = {}
+        for item in overlay_items or []:
+            pending_item = self._to_pending_item(item)
+            overlay_by_path[self._canonicalize_pending_path(pending_item.path)] = pending_item
+        if self._skill_manager is not None and skill_name and hasattr(self._skill_manager, "get_pending_items"):
+            if document is None:
+                base = {}
+            elif hasattr(document, "model_dump"):
+                base = document.model_dump()
+            else:
+                base = dict(document)
+            for field in self._skill_manager.get_pending_items(skill_name, base):
+                pending_item = self._to_pending_item(field)
+                canonical = self._canonicalize_pending_path(pending_item.path)
+                derived.append(overlay_by_path.pop(canonical, pending_item))
+        derived.extend(overlay_by_path.values())
+        return self._dedupe_pending_items(derived)
+
+    def _dedupe_pending_items(self, items: list[PendingItem]) -> list[PendingItem]:
+        merged: dict[str, PendingItem] = {}
+        for item in items:
+            canonical = self._canonicalize_pending_path(item.path)
+            existing = merged.get(canonical)
+            if existing is None or self._pending_item_rank(item) >= self._pending_item_rank(existing):
+                merged[canonical] = PendingItem(
+                    path=canonical,
+                    status=item.status,
+                    reason=item.reason,
+                    priority=item.priority,
+                    source=item.source,
+                    quality=item.quality,
+                    details=item.details,
+                    blocking_by=item.blocking_by,
+                    current=item.current,
+                    incoming=item.incoming,
+                )
+        return list(merged.values())
+
+    def _pending_item_rank(self, item: PendingItem) -> int:
+        quality_rank = {
+            "conflicting": 3,
+            "ambiguous": 2,
+            "underspecified": 1,
+            "clear": 0,
+        }
+        return quality_rank.get(item.quality.value if hasattr(item.quality, "value") else str(item.quality), 0)
+
+    def _to_pending_item(self, item) -> PendingItem:
+        if isinstance(item, PendingItem):
+            details = list(item.details)
+            if item.quality == "conflicting" and not details:
+                detail = {}
+                if item.current is not None:
+                    detail["current"] = item.current
+                if item.incoming is not None:
+                    detail["incoming"] = item.incoming
+                if item.reason:
+                    detail["reason"] = item.reason
+                if detail:
+                    details = [detail]
+            elif item.quality in {"ambiguous", "underspecified"} and not details:
+                details = [item.reason]
+            return PendingItem(
+                path=self._canonicalize_pending_path(item.path),
+                status=item.status,
+                reason=item.reason,
+                priority=item.priority,
+                source=item.source,
+                quality=item.quality,
+                details=details,
+                blocking_by=item.blocking_by,
+                current=item.current,
+                incoming=item.incoming,
+            )
+        if isinstance(item, dict):
+            payload = dict(item)
+            payload["path"] = self._canonicalize_pending_path(payload.get("path") or payload.get("field") or payload.get("name") or "unknown")
+            payload.setdefault("status", "missing")
+            payload.setdefault("priority", "medium")
+            payload.setdefault("source", "extraction")
+            payload.setdefault("quality", "clear")
+            payload.setdefault("details", [])
+            payload.setdefault("blocking_by", [])
+            payload.setdefault("current", None)
+            payload.setdefault("incoming", None)
+            payload.setdefault("reason", payload.get("ask") or payload.get("suggested_question") or payload.get("pitfall") or "Missing required field")
+            if payload["quality"] == "conflicting" and not payload["details"]:
+                detail = {}
+                if "current" in payload:
+                    detail["current"] = payload["current"]
+                if "incoming" in payload:
+                    detail["incoming"] = payload["incoming"]
+                if "reason" in payload:
+                    detail["reason"] = payload["reason"]
+                if detail:
+                    payload["details"] = [detail]
+            elif payload["quality"] in {"ambiguous", "underspecified"} and not payload["details"]:
+                payload["details"] = [payload["reason"]]
+            return PendingItem.model_validate(payload)
+        return PendingItem.model_validate(
+            {
+                "path": self._canonicalize_pending_path(str(item)),
+                "status": "missing",
+                "reason": "Missing required field",
+                "priority": "medium",
+                "source": "extraction",
+                "blocking_by": [],
+            }
+        )
 
 
 def format_validation_error_details(

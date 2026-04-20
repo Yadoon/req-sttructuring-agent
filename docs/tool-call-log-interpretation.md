@@ -15,11 +15,9 @@ It is meant to help you determine whether a request actually used tool calling, 
     - `current_document`
 
 - `Planner call: question_plan`
-  - The follow-up question planner was invoked.
-  - Useful fields:
-    - `skill`
-    - `pending_items`
-    - `current_document`
+  - Historical log label from the old follow-up question planner.
+  - This label is kept only for archived traces and legacy documents.
+  - Current session flow uses `pending_items` directly instead of a separate question-plan stage.
 
 - `Planner call: atomic_action_plan`
   - The execution-path planner was invoked.

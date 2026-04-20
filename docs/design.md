@@ -454,9 +454,9 @@ LLM 在需求抽取里最常见的错误有两个：
 - `MissingField`
   - 缺失字段对象
   - 用于表示当前还缺哪些信息
-- `QuestionPlan`
-  - 追问计划对象
-  - 用于表示下一轮要问用户什么
+- `pending_items`
+  - 缺口投影对象
+  - 用于表示当前还缺哪些信息，以及它们的质量状态
 - `PromptContext`
   - 提示词上下文对象
   - 用于把 skill、当前文档、历史对话、相似案例传给 LLM
@@ -476,7 +476,7 @@ LLM 在需求抽取里最常见的错误有两个：
 | 业务逻辑 | `DerivedLogic` | 推理层 |
 | 测试用例 | `TestCase` | 执行层 |
 | 缺失字段 | `MissingField` | 过程层 |
-| 追问计划 | `QuestionPlan` | 过程层 |
+| 缺口投影 | `pending_items` | 过程层 |
 | 提示词上下文 | `PromptContext` | 输入给 LLM 的上下文 |
 | 抽取结果 | `ExtractionResult` | LLM 输出的结构化结果 |
 | 校验结果 | `ValidationResult` | 校验输出 |
@@ -487,7 +487,7 @@ LLM 在需求抽取里最常见的错误有两个：
 
 1. 先看 `RequirementDocument`
 2. 再看 `SourceFact / DerivedLogic / TestCase`
-3. 再看 `MissingField / QuestionPlan`
+3. 再看 `MissingField / pending_items`
 4. 最后看 `PromptContext / ExtractionResult / ValidationResult`
 
 这样可以先建立“最终长什么样”的直觉，再理解“系统如何一步步把需求抽出来”。

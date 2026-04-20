@@ -8,7 +8,6 @@ from structuring.agents import ExtractorAgent
 from structuring.llm_client import LLMJSONTrace
 from structuring.prompt import (
     build_extraction_prompt,
-    build_question_plan_prompt,
     build_refine_prompt,
     build_validation_prompt,
 )
@@ -18,11 +17,11 @@ from structuring.protocol import (
     PendingItem,
     PendingItemStatus,
     PromptContext,
-    QuestionPlan,
     RequirementDocument,
     RequirementDraft,
     ValidationResult,
 )
+from structuring.schema import merge_requirement_draft
 
 
 class StructuringEngine:
@@ -121,6 +120,13 @@ class StructuringEngine:
                 similar_cases=[],
             )
             extracted, _ = self._extract_requirement(context)
+            merged_document = merge_requirement_draft(extracted_so_far.document, extracted.document.model_dump())
+            extracted = ExtractionResult.model_validate(
+                {
+                    **extracted.model_dump(),
+                    "document": merged_document,
+                }
+            )
             logger.info("refine structured complete")
             return extracted
 

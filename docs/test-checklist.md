@@ -10,7 +10,6 @@
 
 - `MissingField` must stay `path / reason / priority`.
 - `ExtractionResult` must coerce string `missing_fields` into full objects.
-- `QuestionPlan` must coerce string `missing_fields` into full objects.
 - `MissingFields`, `Missing Fields`, and Chinese aliases must normalize to `missing_fields`.
 - `field`, `name`, and `路径` must normalize to `path`.
 - `ask`, `suggested_question`, `pitfall`, and `原因` must normalize to `reason`.
@@ -19,7 +18,7 @@
 ## P1: LLM Client and Tool Use
 
 - Claude provider must support tool use through `chat_with_tool`.
-- Tool specs must come from `ExtractionResult` and `QuestionPlan` schemas.
+- Tool specs must come from `ExtractionResult` and `AtomicActionPlanDraft` schemas.
 - Unsupported structured output must fall back cleanly.
 - Every parse failure must retain `raw_response` and `parse_error`.
 - Every tool path must retain `tool_name` and `tool_parameters`.
@@ -28,14 +27,14 @@
 
 - `StructuringEngine.process_structured()` must use structured output when available.
 - `StructuredConversation` must preserve state across rounds.
-- `asked_questions` must prevent repeated follow-up questions.
+- `pending_items` must drive follow-up messaging.
 - `round` must increment on every user turn.
 - `archive_state` must lock the session after confirmation.
 
 ## P3: API Contract
 
 - `/analyze_structured` must return `status`, `skill_name`, `document`, and `extraction`.
-- `/sessions` must return `session_id`, `status`, `round`, `message`, and `question_plan`.
+- `/sessions` must return `session_id`, `status`, `round`, `message`, `document`, `extraction`, and `pending_items`.
 - Response models must stay compatible with front-end rendering.
 
 ## What Not to Test

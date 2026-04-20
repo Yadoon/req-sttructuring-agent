@@ -39,6 +39,9 @@ class _DummySkills:
     def get(self, skill_name):
         return {"skill": skill_name, "target_schema": "RequirementDocument"}
 
+    def get_pending_items(self, skill_name, extracted):
+        return [{"path": "time.end", "reason": "Missing required field"}]
+
 
 class _DummyQuestionAI:
     def __init__(self):
@@ -86,8 +89,7 @@ class _NeedMoreEngine:
 def test_structured_conversation_uses_questioner_agent_for_followups():
     convo = StructuredConversation(_NeedMoreEngine())
     payload = convo.handle_input("five one gift pack")
-    assert payload["question_plan"] is not None
-    assert payload["question_plan"].pending_items[0].path == "time.end"
+    assert payload["pending_items"][0].path == "time.end"
     assert convo.round == 1
     assert convo.document is not None
     assert convo.extraction is not None

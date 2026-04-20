@@ -7,8 +7,7 @@ from enum import Enum
 from loguru import logger
 
 from api.coordinator import ConversationCoordinator
-from structuring.agents import QuestionerAgent
-from structuring.protocol import ExtractionResult, QuestionPlan
+from structuring.protocol import ExtractionResult
 
 
 class StructuredConversationState(Enum):
@@ -28,8 +27,7 @@ class StructuredConversation:
     def __init__(self, engine, max_rounds: int = 5):
         self._engine = engine
         self._max_rounds = max_rounds
-        self._questioner = QuestionerAgent(engine._ai) if hasattr(engine, "_ai") else None
-        self._coordinator = ConversationCoordinator()
+        self._coordinator = ConversationCoordinator(getattr(engine, "_skills", None))
 
     @property
     def state(self) -> StructuredConversationState:
@@ -46,10 +44,6 @@ class StructuredConversation:
     @property
     def extraction(self):
         return self._coordinator.context.extraction
-
-    @property
-    def question_plan(self):
-        return self._coordinator.context.question_plan
 
     @property
     def llm_raw_response(self) -> str | None:
@@ -98,15 +92,12 @@ class StructuredConversation:
                 extraction=extraction,
             )
 
-        plan = self._build_question_plan(extraction)
-        self._coordinator.update_question_plan(plan)
-        message = self._format_pending_items_message(plan)
+        message = self._format_pending_items_message(self._coordinator.context.pending_items)
         return self._build_response(
             message,
             StructuredConversationState.NEED_MORE_INFO,
             document=document,
             extraction=extraction,
-            question_plan=plan,
         )
 
     def _handle_refine(self, user_input: str) -> dict:
@@ -138,15 +129,12 @@ class StructuredConversation:
                     document=document,
                     extraction=extraction,
                 )
-            plan = self._build_question_plan(extraction)
-            self._coordinator.update_question_plan(plan)
-            message = self._format_pending_items_message(plan)
+            message = self._format_pending_items_message(self._coordinator.context.pending_items)
             return self._build_response(
                 message,
                 StructuredConversationState.NEED_MORE_INFO,
                 document=document,
                 extraction=extraction,
-                question_plan=plan,
             )
 
         extraction = self._engine.refine_structured(user_input, skill_name, extraction_state)
@@ -170,44 +158,18 @@ class StructuredConversation:
                 extraction=extraction,
             )
 
-        plan = self._build_question_plan(extraction)
-        self._coordinator.update_question_plan(plan)
-        message = self._format_pending_items_message(plan)
+        message = self._format_pending_items_message(self._coordinator.context.pending_items)
         return self._build_response(
             message,
             StructuredConversationState.NEED_MORE_INFO,
             document=extraction.document,
             extraction=extraction,
-            question_plan=plan,
         )
-
-    def _build_question_plan(self, extraction: ExtractionResult) -> QuestionPlan | None:
-        pending = extraction.pending_items
-        if not pending:
-            return None
-
-        logger.info(
-            "Structured conversation planner: pending_items "
-            f"pending_items={len(pending)} "
-            f"questioner={'enabled' if self._questioner is not None else 'disabled'}"
-        )
-        plan_context = self._coordinator.build_turn_context(self._coordinator.context.last_user_input or "")
-        if self._questioner is not None:
-            plan = self._questioner.plan(plan_context)
-            return plan
-
-        return QuestionPlan.model_validate(
-            {
-                "status": "need_more_info",
-                "pending_items": [field.model_dump() for field in pending],
-            }
-        )
-
-    def _format_pending_items_message(self, plan: QuestionPlan | None) -> str:
-        if not plan or not plan.pending_items:
+    def _format_pending_items_message(self, pending_items) -> str:
+        if not pending_items:
             return "structured extraction complete"
         lines = ["The current request still needs the following details:"]
-        for idx, item in enumerate(plan.pending_items[:3], 1):
+        for idx, item in enumerate(pending_items[:3], 1):
             lines.append(f"{idx}. {item.path} - {item.reason}")
         return "\n".join(lines)
 
@@ -217,7 +179,6 @@ class StructuredConversation:
         state: StructuredConversationState,
         document=None,
         extraction: ExtractionResult | None = None,
-        question_plan: QuestionPlan | None = None,
     ) -> dict:
         self._coordinator.record_assistant_message(message)
         return {
@@ -225,7 +186,7 @@ class StructuredConversation:
             "message": message,
             "document": document or self.document,
             "extraction": extraction or self.extraction,
-            "question_plan": question_plan or self.question_plan,
+            "pending_items": list(self._coordinator.context.pending_items),
             "similar_cases": self._coordinator.context.similar_cases,
         }
 

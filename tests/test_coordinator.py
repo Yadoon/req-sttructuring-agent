@@ -2,7 +2,7 @@ import pytest
 
 from api.coordinator import ConversationCoordinator, format_validation_error_details
 from api.errors import ConfirmationConflictError
-from structuring.protocol import ExtractionResult, PendingItemStatus, QuestionPlan
+from structuring.protocol import ExtractionResult, PendingItemStatus
 from structuring.schema import RequirementDraft
 
 
@@ -20,23 +20,28 @@ def _extraction_payload(status="need_more_info"):
     )
 
 
+class _SkillManager:
+    def get_pending_items(self, skill_name, extracted):
+        required = []
+        activity = extracted.get("activity") or {}
+        time = extracted.get("time") or {}
+        if not activity.get("name"):
+            required.append({"path": "activity.name", "reason": "Need activity name"})
+        if not time.get("end"):
+            required.append({"path": "time.end", "reason": "Need end time"})
+        return required
+
+
 def test_coordinator_tracks_conversation_state():
-    coordinator = ConversationCoordinator()
+    coordinator = ConversationCoordinator(_SkillManager())
     coordinator.record_user_input("五一礼包")
     extraction = _extraction_payload()
     coordinator.update_extraction("gift_pack", extraction.document, extraction)
-    plan = QuestionPlan.model_validate(
-        {
-            "status": "need_more_info",
-            "pending_items": [{"path": "time.end", "reason": "Missing required field"}],
-        }
-    )
-    coordinator.update_question_plan(plan)
 
     assert coordinator.context.round == 1
     assert coordinator.context.skill_name == "gift_pack"
     assert coordinator.context.stage == "need_more_info"
-    assert coordinator.context.question_plan.pending_items[0].path == "time.end"
+    assert [item.path for item in coordinator.context.pending_items] == ["activity.name", "time.end"]
 
 
 def test_coordinator_tracks_pending_items_only():
@@ -45,6 +50,73 @@ def test_coordinator_tracks_pending_items_only():
 
     assert len(coordinator.context.pending_items) == 1
     assert coordinator.context.pending_items[0]["path"] == "time.end"
+
+
+def test_coordinator_derives_pending_items_from_current_document():
+    coordinator = ConversationCoordinator(_SkillManager())
+    document = RequirementDraft.model_validate({"schema_version": "draft", "activity": {"name": "monthly gift pack"}})
+    extraction = _extraction_payload()
+
+    coordinator.update_extraction("gift_pack", document, extraction)
+
+    assert [item.path for item in coordinator.context.pending_items] == ["time.end"]
+
+
+def test_coordinator_overlay_keeps_conflicting_quality():
+    coordinator = ConversationCoordinator(_SkillManager())
+    document = RequirementDraft.model_validate({"schema_version": "draft", "activity": {"name": "monthly gift pack"}})
+    extraction = ExtractionResult.model_validate(
+        {
+            "status": "need_more_info",
+            "document": document.model_dump(),
+            "pending_items": [
+                {
+                    "path": "time.end",
+                    "reason": "Incoming time conflicts with prior value",
+                    "quality": "conflicting",
+                    "priority": "high",
+                    "current": "monthly gift pack",
+                    "incoming": "tomorrow",
+                }
+            ],
+            "confidence": 0.9,
+            "notes": [],
+        }
+    )
+
+    coordinator.update_extraction("gift_pack", document, extraction)
+
+    assert coordinator.context.pending_items[0].path == "time.end"
+    assert coordinator.context.pending_items[0].quality.value == "conflicting"
+    assert coordinator.context.pending_items[0].details[0]["current"] == "monthly gift pack"
+    assert coordinator.context.pending_items[0].details[0]["incoming"] == "tomorrow"
+
+
+def test_coordinator_marks_ambiguous_details_explicitly():
+    coordinator = ConversationCoordinator(_SkillManager())
+    document = RequirementDraft.model_validate({"schema_version": "draft", "activity": {"name": "monthly gift pack"}})
+    extraction = ExtractionResult.model_validate(
+        {
+            "status": "need_more_info",
+            "document": document.model_dump(),
+            "pending_items": [
+                {
+                    "path": "time.end",
+                    "reason": "Could refer to calendar day or business day",
+                    "quality": "ambiguous",
+                    "priority": "high",
+                    "details": ["Could refer to calendar day or business day"],
+                }
+            ],
+            "confidence": 0.9,
+            "notes": [],
+        }
+    )
+
+    coordinator.update_extraction("gift_pack", document, extraction)
+
+    assert coordinator.context.pending_items[0].quality.value == "ambiguous"
+    assert coordinator.context.pending_items[0].details == ["Could refer to calendar day or business day"]
 
 
 def test_coordinator_sets_stage_and_archive():

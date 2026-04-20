@@ -130,7 +130,7 @@ Each item can carry an internal state:
 Each pending item can also carry coordination metadata:
 
 - `source`
-  - where the item originated, such as `extraction` or `question_plan`
+  - where the item originated, such as `extraction` or `merge_overlay`
 - `blocking_by`
   - a list of other field paths or rules that are preventing confirmation
 
@@ -325,7 +325,7 @@ This section records the current gap between the design and the existing codebas
    - Current code still primarily tracks:
      - `missing_fields`
      - `raw_fields`
-     - `question_plan`
+     - `merge overlays`
 
 3. Validation layers are still partially implicit.
    - Schema validation exists.
@@ -334,7 +334,6 @@ This section records the current gap between the design and the existing codebas
 4. Agent responsibilities are not fully split.
    - Current code has:
      - `ExtractorAgent`
-     - `QuestionerAgent`
      - `StructuringEngine`
      - `ConversationCoordinator`
    - The design still expects a clearer `Validator` role and a more explicit `Synthesizer` boundary.

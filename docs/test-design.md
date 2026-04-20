@@ -2,54 +2,44 @@
 
 ## Goal
 
-让后续开发可以按测试驱动方式推进，优先保证结构化协议、状态机和 tool use 约束稳定，而不是依赖人工逐条验收自然语言输出。
+Keep the structured workflow testable by contract first: pending items, incremental merges, tool use traces, and stage transitions should be stable before any UI or prompt phrasing is considered.
 
 ## Testing Principles
 
-- 先测协议，再测流程，最后测体验。
-- 不把自然语言措辞当作单测断言目标。
-- 所有 LLM 调用都必须保留 trace，便于回放和定位。
-- 只允许少量端到端人工验收，不能替代自动测试。
+- Test contracts before flows, and flows before experience.
+- Do not treat natural-language output as the primary target.
+- Preserve trace fields on every LLM path.
+- Prefer automated checks over manual inspection.
 
 ## Priority Levels
 
 ### P0: Protocol and Normalization
 
-锁定所有结构化契约，防止字段漂移。
-
-- `MissingField` 只允许 `path / reason / priority`
-- `ExtractionResult` 和 `QuestionPlan` 必须能接受字符串缺失字段并自动收敛
-- 顶层别名必须归一化到标准字段
-- `field / name / suggested_question` 只能作为输入兼容，不得成为输出主结构
+- `ExtractionResult` must accept string pending items and coerce them into full objects.
+- `PendingItem` aliases must normalize to the canonical shape.
+- `pending_items` must remain the canonical unresolved-item shape.
+- Legacy field aliases must not become the primary output structure.
 
 ### P1: Agent and Tool Use
 
-锁定 Claude tool use 和 JSON fallback 的行为。
-
-- `ExtractorAgent` 必须优先走 tool use
-- `QuestionerAgent` 必须只基于 `missing_fields` 生成追问
-- tool schema 必须直接来自 Pydantic 模型
-- provider 不支持 tool use 时必须回退到现有 JSON 链路
+- `ExtractorAgent` must prefer tool use.
+- Tool specs must come from the current schema models.
+- Unsupported structured output must fall back cleanly.
+- Every parse failure must retain `raw_response` and `parse_error`.
+- Every tool path must retain `tool_name` and `tool_parameters`.
 
 ### P2: Conversation State
 
-锁定多轮状态推进和追问去重。
-
-- `START -> NEED_MORE_INFO -> COMPLETE`
-- `asked_questions` 必须阻止重复追问
-- 归档后会话只能只读
-- 同一 `session_id` 的上下文必须保留结构化摘要
+- `StructuredConversation` must preserve state across rounds.
+- `pending_items` must drive follow-up messaging.
+- `round` must increment on every user turn.
+- `archive_state` must lock the session after confirmation.
 
 ### P3: API Contract and Traceability
 
-锁定外部接口和调试线索。
-
-- `/analyze_structured`
-- `/sessions`
-- `raw_response`
-- `parse_error`
-- `tool_name`
-- `tool_parameters`
+- `/analyze_structured` must return `status`, `skill_name`, `document`, and `extraction`.
+- `/sessions` must return `session_id`, `status`, `round`, `message`, `document`, `extraction`, and `pending_items`.
+- Response models must stay compatible with front-end rendering.
 
 ## Recommended Test Matrix
 
@@ -58,15 +48,9 @@
 | Protocol | Pydantic schema and coercion | exact field values |
 | Normalization | aliases and bad input shapes | canonical output shape |
 | LLM client | tool use, fallback, parse trace | kwargs captured on fake client |
-| Engine | structured extraction and question plan | returned model types and missing fields |
+| Engine | structured extraction and merge behavior | returned model types and missing items |
 | Conversation | state transitions and round tracking | state enum and counters |
 | API | response envelopes | response_model-compatible fields |
-
-## What Not to Test
-
-- Do not assert exact Chinese wording for every prompt-generated sentence.
-- Do not rely on live provider responses in unit tests.
-- Do not use manual inspection as the primary verification method.
 
 ## Trace Requirements
 
@@ -74,8 +58,7 @@ Every failed LLM path should be inspectable through:
 
 - `raw_response`
 - `parse_error`
-- `missing_fields`
-- `question_plan`
+- `pending_items`
 - `tool_name`
 - `tool_parameters`
 

@@ -9,10 +9,8 @@ from structuring.prompt import (
     build_atomic_action_plan_tool_spec,
     build_extraction_prompt,
     build_extraction_tool_spec,
-    build_question_plan_prompt,
-    build_question_plan_tool_spec,
 )
-from structuring.protocol import ExtractionResult, PendingItemQuality, PendingItemStatus, PromptContext, QuestionPlan
+from structuring.protocol import ExtractionResult, PendingItemQuality, PendingItemStatus, PromptContext
 from structuring.schema import AtomicActionPlanDraft
 
 
@@ -133,35 +131,6 @@ class ExtractorAgent:
         return pending_items
 
 
-class QuestionerAgent:
-    """Structured question planning agent."""
-
-    def __init__(self, ai_client):
-        self._ai = ai_client
-
-    def plan(self, context: PromptContext) -> QuestionPlan:
-        logger.info(
-            "Planner call: question_plan "
-            f"skill={context.skill_name} current_document={'yes' if context.current_document else 'no'} "
-            f"pending_items={len(context.pending_items)}"
-        )
-        messages = build_question_plan_prompt(context)
-        trace = self._plan_trace(messages)
-        payload = trace.parsed if isinstance(trace.parsed, dict) else {}
-        return QuestionPlan.model_validate(payload)
-
-    def _plan_trace(self, messages: list[dict]):
-        if not hasattr(self._ai, "chat_with_tool"):
-            raise RuntimeError("QuestionerAgent requires chat_with_tool support")
-        tool_spec = build_question_plan_tool_spec()
-        return self._ai.chat_with_tool(
-            messages,
-            tool_name=tool_spec["name"],
-            tool_description=tool_spec["description"],
-            tool_parameters=tool_spec["parameters"],
-        )
-
-
 class AtomicActionPlannerAgent:
     """Structured execution-path planning agent."""
 
@@ -203,4 +172,4 @@ class AtomicActionPlannerAgent:
         )
 
 
-__all__ = ["AtomicActionPlannerAgent", "ExtractorAgent", "QuestionerAgent"]
+__all__ = ["AtomicActionPlannerAgent", "ExtractorAgent"]

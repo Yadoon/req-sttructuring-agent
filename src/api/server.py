@@ -22,7 +22,7 @@ from retrieval import Retriever
 from skills import SkillManager
 from structuring import StructuringEngine
 from structuring.llm_client import LLMClient
-from structuring.protocol import ExtractionResult, PendingItem, QuestionPlan, RequirementDocument, RequirementDraft
+from structuring.protocol import ExtractionResult, PendingItem, RequirementDocument, RequirementDraft
 
 
 def load_config(path: str | None = None) -> dict:
@@ -120,7 +120,6 @@ class SessionResponse(BaseModel):
     message: str | None = None
     document: RequirementDraft | RequirementDocument | None = None
     extraction: ExtractionResult | None = None
-    question_plan: QuestionPlan | None = None
     pending_items: list[PendingItem] = Field(default_factory=list)
     history: list[dict] = Field(default_factory=list)
     similar_cases: list[dict] = Field(default_factory=list)
@@ -300,7 +299,6 @@ def _conversation_payload(convo: StructuredConversation) -> dict:
         "message": None,
         "document": convo.document,
         "extraction": convo.extraction,
-        "question_plan": convo.question_plan,
         "pending_items": list(convo._coordinator.context.pending_items),
         "history": list(convo._coordinator.context.conversation_history),
         "similar_cases": list(convo._coordinator.context.similar_cases),
