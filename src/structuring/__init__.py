@@ -233,6 +233,65 @@ class StructuringEngine:
             "parse_error": parse_error,
         }
 
+    def _normalize_patch_payload(
+        self,
+        context: PromptContext,
+        payload: dict,
+        *,
+        raw_response: str | None = None,
+        parse_error: str | None = None,
+    ) -> dict:
+        payload = self._normalize_llm_keys(payload)
+        status = payload.get("status", "need_more_info")
+        notes = [str(note) for note in payload.get("notes", [])]
+        document_patch = payload.get("document_patch")
+        if document_patch is None and isinstance(payload.get("document"), dict):
+            document_patch = payload["document"]
+            notes.append("LLM returned document in patch mode; accepted as document_patch")
+        if document_patch is None:
+            document_patch = {}
+        elif hasattr(document_patch, "model_dump"):
+            document_patch = document_patch.model_dump(exclude_none=True)
+        if not isinstance(document_patch, dict):
+            document_patch = {}
+
+        current_document = context.current_document
+        if current_document is None:
+            current_document = RequirementDraft()
+        elif isinstance(current_document, dict):
+            current_document = RequirementDraft.model_validate(current_document)
+        merged_document = merge_requirement_draft(current_document, document_patch)
+        pending_items = payload.get("pending_items", [])
+        if not isinstance(pending_items, list):
+            pending_items = []
+
+        if parse_error:
+            status = "invalid"
+            if not pending_items:
+                pending_items = [
+                    {
+                        "path": "model_output_unstructured",
+                        "status": "blocked",
+                        "reason": "model output unstructured",
+                        "priority": "high",
+                        "source": "patch",
+                        "blocking_by": [],
+                    }
+                ]
+            notes.append(f"LLM parse error: {parse_error}")
+
+        return {
+            "status": status,
+            "document": self._normalize_draft_document(merged_document),
+            "document_patch": document_patch,
+            "pending_items": [self._to_pending_item(field).model_dump() for field in pending_items],
+            "confidence": payload.get("confidence", 0.8),
+            "notes": notes,
+            "raw_fields": payload.get("extracted_fields", {}),
+            "raw_response": raw_response,
+            "parse_error": parse_error,
+        }
+
     def _document_requires_draft_status(self, document: dict) -> bool:
         if not isinstance(document, dict):
             return False
@@ -285,6 +344,8 @@ class StructuringEngine:
                 mapped = "status"
             elif key == "document":
                 mapped = "document"
+            elif key == "document_patch":
+                mapped = "document_patch"
             elif key in {"PendingItems", "pending_items"}:
                 mapped = "pending_items"
             elif key == "confidence":
@@ -371,6 +432,14 @@ class StructuringEngine:
             return item
         key_map = {"id": "case_id", "caseId": "case_id", "scenario": "title"}
         normalized = {key_map.get(k, k): v for k, v in item.items()}
+        if isinstance(normalized.get("preconditions"), list):
+            normalized["preconditions"] = [self._normalize_precondition_item(entry) for entry in normalized["preconditions"]]
+        if isinstance(normalized.get("steps"), list):
+            normalized["steps"] = [self._normalize_test_step_item(entry) for entry in normalized["steps"]]
+        if isinstance(normalized.get("assertions"), list):
+            normalized["assertions"] = [self._normalize_test_assertion_item(entry) for entry in normalized["assertions"]]
+        if isinstance(normalized.get("test_data"), list):
+            normalized["test_data"] = [self._normalize_test_data_item(entry) for entry in normalized["test_data"]]
         group = normalized.pop("group", None)
         if group:
             tags = normalized.get("tags")
@@ -378,6 +447,49 @@ class StructuringEngine:
                 normalized["tags"] = [*tags, group]
             else:
                 normalized["tags"] = [group]
+        return normalized
+
+    def _normalize_precondition_item(self, item):
+        if not isinstance(item, dict):
+            return item
+        normalized = dict(item)
+        if normalized.get("kind") == "state":
+            normalized["kind"] = "account_state"
+        normalized.setdefault("scope", "test_case")
+        normalized.setdefault("must_be_true", True)
+        normalized.setdefault("blocking", True)
+        normalized.setdefault("priority", "high")
+        normalized.setdefault("notes", [])
+        return normalized
+
+    def _normalize_test_step_item(self, item):
+        if not isinstance(item, dict):
+            return item
+        normalized = dict(item)
+        if not normalized.get("kind"):
+            normalized["kind"] = "assert" if normalized.get("expected") is not None else "click"
+        normalized.setdefault("scope", "test_case")
+        normalized.setdefault("must_be_true", True)
+        normalized.setdefault("blocking", True)
+        normalized.setdefault("priority", "high")
+        normalized.setdefault("notes", [])
+        return normalized
+
+    def _normalize_test_assertion_item(self, item):
+        if not isinstance(item, dict):
+            return item
+        normalized = dict(item)
+        if not normalized.get("kind"):
+            normalized["kind"] = "state"
+        normalized.setdefault("scope", "test_case")
+        normalized.setdefault("notes", [])
+        return normalized
+
+    def _normalize_test_data_item(self, item):
+        if not isinstance(item, dict):
+            return item
+        normalized = dict(item)
+        normalized.setdefault("value", None)
         return normalized
 
     def _normalize_pending_item(self, item):
@@ -464,10 +576,16 @@ class StructuringEngine:
                 }
             )
         if "path" in field and "reason" in field:
-            payload = dict(field)
-            payload.setdefault("status", "missing")
-            payload.setdefault("source", "extraction")
-            payload.setdefault("blocking_by", [])
+            payload = {
+                "path": field["path"],
+                "status": field.get("status", "missing"),
+                "reason": field["reason"],
+                "priority": field.get("priority", "medium"),
+                "source": field.get("source", "extraction"),
+                "quality": field.get("quality", "clear"),
+                "details": field.get("details", []),
+                "blocking_by": field.get("blocking_by", []),
+            }
             return PendingItem.model_validate(payload)
         if "field" in field and ("reason" in field or "suggested_question" in field or "ask" in field):
             return PendingItem.model_validate(
@@ -477,6 +595,8 @@ class StructuringEngine:
                     "reason": field.get("reason") or field.get("suggested_question") or field.get("ask") or "Missing required field",
                     "priority": field.get("priority", "medium"),
                     "source": field.get("source", "extraction"),
+                    "quality": field.get("quality", "clear"),
+                    "details": field.get("details", []),
                     "blocking_by": field.get("blocking_by", []),
                 }
             )
@@ -492,6 +612,8 @@ class StructuringEngine:
                 or "Missing required field",
                 "priority": "high" if field.get("required", False) else "medium",
                 "source": field.get("source", "extraction"),
+                "quality": field.get("quality", "clear"),
+                "details": field.get("details", []),
                 "blocking_by": field.get("blocking_by", []),
             }
         )

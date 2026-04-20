@@ -6,18 +6,12 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from structuring.protocol import PromptContext, WorkflowStatus
+from structuring.protocol import PromptContext, RequirementPatch, RequirementInitialResult, WorkflowStatus
 from structuring.schema import AtomicActionPlanDraft, RequirementDraft
 
 
-class ExtractionToolResult(BaseModel):
+class ExtractionToolResult(RequirementInitialResult):
     model_config = ConfigDict(extra="forbid")
-
-    status: WorkflowStatus
-    document: RequirementDraft
-    pending_items: list[dict] = Field(default_factory=list)
-    confidence: float = Field(ge=0.0, le=1.0)
-    notes: list[str] = Field(default_factory=list)
 
 
 def build_extraction_prompt(
@@ -35,8 +29,8 @@ def build_extraction_prompt(
             similar_cases=similar_cases or [],
         )
     return [
-        {"role": "system", "content": _build_extraction_system_prompt(context)},
-        {"role": "user", "content": _build_extraction_user_prompt(context)},
+        {"role": "system", "content": _build_initial_extraction_system_prompt(context)},
+        {"role": "user", "content": _build_initial_extraction_user_prompt(context)},
     ]
 
 
@@ -57,6 +51,16 @@ def build_extraction_tool_spec() -> dict:
     return {
         "name": "extract_requirement",
         "description": "Extract a structured requirement document with pending item tracking.",
+        "parameters": schema,
+    }
+
+
+def build_requirement_patch_tool_spec() -> dict:
+    schema = RequirementPatch.model_json_schema()
+    schema.pop("title", None)
+    return {
+        "name": "patch_requirement",
+        "description": "Return an incremental patch for the current requirement document.",
         "parameters": schema,
     }
 
@@ -111,6 +115,38 @@ def build_refine_prompt(
     ]
 
 
+def build_requirement_patch_prompt(
+    user_input: str,
+    skill: dict,
+    current_document: dict,
+    pending_items: list[dict],
+) -> list[dict]:
+    normalized_pending = [_normalize_pending_item(field) for field in pending_items]
+    context = PromptContext(
+        skill_name=skill.get("skill", "unknown"),
+        skill_spec=skill,
+        current_document=None,
+        pending_items=normalized_pending,
+        conversation_history=[{"role": "user", "content": user_input}],
+        similar_cases=[],
+    )
+    user = (
+        "You are refining an already materialized requirement document.\n\n"
+        f"Current document:\n```json\n{json.dumps(current_document, ensure_ascii=False, indent=2)}\n```\n"
+        f"pending_items:\n```json\n{json.dumps(normalized_pending, ensure_ascii=False, indent=2)}\n```\n"
+        f"Original user input:\n{user_input}"
+    )
+    return [
+        {
+            "role": "system",
+            "content": _build_refine_system_prompt(context)
+            + "\noutput_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after."
+            + "\nfield_rule: use document_patch and pending_items exactly.",
+        },
+        {"role": "user", "content": user},
+    ]
+
+
 def build_atomic_action_plan_prompt(context: PromptContext, test_case: dict) -> list[dict]:
     if test_case is None:
         raise ValueError("test_case is required for atomic action planning")
@@ -143,13 +179,15 @@ def build_atomic_action_plan_prompt(context: PromptContext, test_case: dict) -> 
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def _build_extraction_system_prompt(context: PromptContext) -> str:
+def _build_initial_extraction_system_prompt(context: PromptContext) -> str:
     skill = context.skill_spec
     target_schema = skill.get("target_schema", "RequirementDocument")
     question_order = skill.get("question_order", [])
     required_groups = skill.get("required_groups", [])
     field_strategy = skill.get("field_strategy", {})
     fields = skill.get("fields", [])
+    requirement_schema = RequirementDraft.model_json_schema()
+    requirement_schema.pop("title", None)
 
     schema_lines = []
     for field in fields:
@@ -172,8 +210,11 @@ def _build_extraction_system_prompt(context: PromptContext) -> str:
 
     return (
         "You are a structured requirement extractor.\n"
-        "Task: extract facts, logic, and candidate test information from the input and strictly follow the schema.\n"
+        "Task: materialize a complete requirement draft from the first response and keep the document usable as base context.\n"
         "Do not invent information. Unknown content must be left blank or moved into pending_items.\n"
+        "Return a full RequirementDraft document, not a patch.\n"
+        "The first turn must include the document plus a small set of the most important pending_items.\n"
+        "Keep pending_items focused on the highest-priority missing or ambiguous items only; do not flood the user.\n"
         "Use only the field name pending_items.\n"
         "Each pending_items entry must use path / status / reason / priority / source / quality / details / blocking_by.\n"
         "details should contain short evidence-like notes that explain why the item is ambiguous, conflicting, or underspecified.\n"
@@ -185,6 +226,8 @@ def _build_extraction_system_prompt(context: PromptContext) -> str:
         "Use status only for workflow state: missing / provided / validated / blocked.\n"
         "If status is need_more_info, pending_items must be non-empty and should describe the highest-priority missing or unclear items.\n"
         "priority levels: critical / high / medium / low.\n\n"
+        "RequirementDraft schema:\n"
+        f"{json.dumps(requirement_schema, ensure_ascii=False, indent=2)}\n\n"
         "Test cases must include structured preconditions. If a scenario depends on current UI location or navigation entry, "
         "preconditions must explicitly state it. Do not assume the target screen is already open.\n"
         "Test case steps must stay at the scenario-path level. Do not emit device coordinates, xpath, or atomic tap/swipe actions. "
@@ -210,7 +253,7 @@ def _build_extraction_system_prompt(context: PromptContext) -> str:
     )
 
 
-def _build_extraction_user_prompt(context: PromptContext) -> str:
+def _build_initial_extraction_user_prompt(context: PromptContext) -> str:
     current_document = ""
     if context.current_document is not None:
         current_document = (
@@ -219,7 +262,7 @@ def _build_extraction_user_prompt(context: PromptContext) -> str:
         )
 
     return (
-        "Please extract a structured result based on the current skill and shared context.\n\n"
+        "Please extract a structured first-turn result based on the current skill and shared context.\n\n"
         + current_document
         + f"Latest user input:\n{_latest_user_input(context)}"
     )
@@ -289,6 +332,8 @@ def _normalize_pending_item(field: dict) -> dict:
             "reason": field["reason"],
             "priority": field.get("priority", "high"),
             "source": field.get("source", "extraction"),
+            "quality": field.get("quality", "clear"),
+            "details": field.get("details", []),
             "blocking_by": field.get("blocking_by", []),
         }
 
@@ -301,6 +346,8 @@ def _normalize_pending_item(field: dict) -> dict:
         "reason": reason,
         "priority": priority,
         "source": field.get("source", "extraction"),
+        "quality": field.get("quality", "clear"),
+        "details": field.get("details", []),
         "blocking_by": field.get("blocking_by", []),
     }
 
@@ -309,6 +356,8 @@ __all__ = [
     "build_extraction_prompt",
     "build_extraction_prompt_legacy",
     "build_extraction_tool_spec",
+    "build_requirement_patch_prompt",
+    "build_requirement_patch_tool_spec",
     "build_atomic_action_plan_prompt",
     "build_atomic_action_plan_tool_spec",
     "build_refine_prompt",

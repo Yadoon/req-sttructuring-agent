@@ -53,6 +53,9 @@ class TestSkillManager:
         pending_items = manager.get_pending_items("礼包", {})
         required = manager.get_required_fields("礼包")
         assert len(pending_items) == len(required)
+        assert "name" not in pending_items[0]
+        assert "type" not in pending_items[0]
+        assert "ask" not in pending_items[0]
 
     def test_partial_fields(self):
         manager = SkillManager()
@@ -61,7 +64,7 @@ class TestSkillManager:
             "time": {"start": "2026-04-10T12:00+08:00"},
         }
         pending_items = manager.get_pending_items("礼包", extracted)
-        pending_names = [f["name"] for f in pending_items]
+        pending_names = [f["path"] for f in pending_items]
         assert "activity.name" not in pending_names
         assert "time.start" not in pending_names
         assert "purchase.limit_per_user" in pending_names

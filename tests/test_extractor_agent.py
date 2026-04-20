@@ -75,6 +75,36 @@ def test_extractor_agent_uses_tool_schema():
         "complete",
         "invalid",
     ]
+    assert ai.calls[0]["tool_parameters"]["$defs"]["RequirementDraft"]["type"] == "object"
+
+
+def test_extractor_agent_uses_patch_schema_for_follow_up():
+    ai = DummyAI()
+    agent = ExtractorAgent(ai)
+    context = PromptContext.model_validate(
+        {
+            "skill_name": "gift_pack",
+            "skill_spec": {
+                "skill": "gift_pack",
+                "fields": [],
+                "question_order": [],
+                "required_groups": [],
+                "field_strategy": {},
+            },
+            "current_document": {
+                "schema_version": "draft",
+                "activity": {"name": "monthly gift pack"},
+            },
+            "pending_items": [{"path": "time.end", "reason": "Need clarification"}],
+            "conversation_history": [{"role": "user", "content": "end time is tomorrow"}],
+            "similar_cases": [],
+        }
+    )
+
+    agent.extract(context)
+
+    assert ai.calls[0]["tool_name"] == "patch_requirement"
+    assert "RequirementDraftPatch" in ai.calls[0]["tool_parameters"]["$defs"]
 
 
 def test_extractor_agent_requires_tool_use():

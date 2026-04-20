@@ -132,8 +132,28 @@ class SkillManager:
                     val = None
                     break
             if val is None:
-                pending_items.append(field)
+                pending_items.append(self._to_pending_item(field))
         return pending_items
+
+    def _to_pending_item(self, field: dict) -> dict:
+        path = field.get("name") or field.get("path") or "unknown"
+        reason = field.get("ask") or field.get("pitfall") or "Missing required field"
+        quality = field.get("quality", "clear")
+        pending_item = {
+            "path": path,
+            "status": field.get("status", "missing"),
+            "reason": reason,
+            "priority": field.get("priority", "high" if field.get("required", False) else "medium"),
+            "source": field.get("source", "extraction"),
+            "quality": quality,
+            "details": field.get("details", []),
+            "blocking_by": field.get("blocking_by", []),
+        }
+        if "current" in field:
+            pending_item["current"] = field.get("current")
+        if "incoming" in field:
+            pending_item["incoming"] = field.get("incoming")
+        return pending_item
 
     def _score_match(self, text: str, aliases: list[str]) -> int:
         score = 0

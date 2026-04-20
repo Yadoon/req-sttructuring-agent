@@ -52,3 +52,54 @@ def test_draft_document_section_keys_are_mapped_to_canonical_names():
     assert document["test_cases"][0]["case_id"] == "TC-01"
     assert document["test_cases"][0]["title"] == "同一天重复点击签到"
     assert document["test_cases"][0]["tags"] == ["限制规则"]
+
+
+def test_draft_test_case_compatibility_defaults_old_step_shapes():
+    engine = object.__new__(StructuringEngine)
+    context = PromptContext.model_validate(
+        {
+            "skill_name": "generic",
+            "skill_spec": {},
+            "current_document": None,
+            "pending_items": [],
+            "conversation_history": [{"role": "user", "content": "签到活动"}],
+            "similar_cases": [],
+        }
+    )
+
+    normalized = engine._normalize_extraction_payload(
+        context,
+        {
+            "status": "need_more_info",
+            "document": {
+                "test_cases": [
+                    {
+                        "title": "legacy case",
+                        "preconditions": [
+                            {
+                                "kind": "state",
+                                "value": "用户当日未签到",
+                            }
+                        ],
+                        "steps": [
+                            {
+                                "action": "用户执行签到",
+                                "target": "sign_in_button",
+                                "expected": "签到成功",
+                            }
+                        ],
+                    }
+                ],
+            },
+            "pending_items": [],
+            "confidence": 0.62,
+            "notes": [],
+        },
+    )
+
+    result = ExtractionResult.model_validate(normalized)
+    test_case = result.document.test_cases[0]
+
+    assert test_case.preconditions[0].kind.value == "account_state"
+    assert test_case.preconditions[0].scope.value == "test_case"
+    assert test_case.steps[0].kind == "assert"

@@ -308,6 +308,20 @@ class PreconditionDraft(BaseModel):
     priority: str = "high"
     notes: list[str] = Field(default_factory=list)
 
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _normalize_kind(cls, value):
+        if value == "state":
+            return PreconditionKind.account_state
+        return value
+
+    @field_validator("scope", mode="before")
+    @classmethod
+    def _normalize_scope(cls, value, info):
+        if value is None:
+            return PreconditionScope.test_case
+        return value
+
 
 class DraftMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -374,6 +388,20 @@ class TestStepDraft(BaseModel):
     priority: str = "high"
     notes: list[str] = Field(default_factory=list)
 
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _normalize_kind(cls, value, info):
+        if value:
+            return value
+        expected = (info.data or {}).get("expected")
+        target = (info.data or {}).get("target")
+        action = (info.data or {}).get("action", "")
+        if expected is not None:
+            return "assert"
+        if target is not None or action:
+            return "click"
+        return "click"
+
 
 class TestAssertionDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -384,6 +412,13 @@ class TestAssertionDraft(BaseModel):
     target: str | None = None
     expected_value: str | None = None
     notes: list[str] = Field(default_factory=list)
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _normalize_kind(cls, value):
+        if value:
+            return value
+        return "state"
 
 
 class TestCaseDraft(BaseModel):

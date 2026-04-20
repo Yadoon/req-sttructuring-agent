@@ -14,7 +14,7 @@ from structuring.protocol import (
     ValidationResult,
     WorkflowStatus,
 )
-from structuring.prompt import build_extraction_prompt, build_refine_prompt
+from structuring.prompt import build_extraction_prompt, build_refine_prompt, build_requirement_patch_tool_spec
 from structuring.schema import merge_requirement_draft
 
 
@@ -221,6 +221,8 @@ def test_extraction_prompt_includes_current_document_context():
     assert "Current structured document" in messages[1]["content"]
     assert '"requirement_id": "REQ-001"' in messages[1]["content"]
     assert "Latest user input" in messages[1]["content"]
+    assert "full RequirementDraft document" in messages[0]["content"]
+    assert "RequirementDraft schema" in messages[0]["content"]
 
 
 def test_refine_prompt_requests_incremental_patch():
@@ -247,9 +249,37 @@ def test_requirement_patch_accepts_incremental_updates():
         }
     )
 
-    assert patch.document_patch["activity"]["name"] == "activity a"
+    assert patch.document_patch.activity.name == "activity a"
     assert patch.pending_items[0].quality == PendingItemQuality.conflicting
     assert patch.conflicts[0]["path"] == "time.end"
+
+
+def test_requirement_patch_tool_spec_uses_document_patch():
+    schema = build_requirement_patch_tool_spec()["parameters"]
+
+    assert "document_patch" in schema["properties"]
+    assert "$ref" in schema["properties"]["document_patch"] or schema["properties"]["document_patch"].get("type") == "object"
+    assert "RequirementDraftPatch" in schema["$defs"]
+
+
+def test_engine_to_pending_item_strips_descriptor_fields():
+    engine = StructuringEngine.__new__(StructuringEngine)
+    item = engine._to_pending_item(
+        {
+            "field": "activity.name",
+            "required": True,
+            "type": "string",
+            "ask": "活动名称是什么？",
+        }
+    )
+
+    data = item.model_dump()
+
+    assert data["path"] == "activity.name"
+    assert data["reason"] == "活动名称是什么？"
+    assert "type" not in data
+    assert "required" not in data
+    assert "ask" not in data
 
 
 def test_merge_requirement_draft_discards_unknown_patch_fields():
