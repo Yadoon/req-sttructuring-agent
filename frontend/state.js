@@ -1,0 +1,16 @@
+export const STORAGE_KEY = "req_structuring_agent_sessions";
+export const DRAFT_KEY = "req_structuring_agent_drafts";
+export const UI_KEY = "req_structuring_agent_ui";
+
+export const state = {
+  sessionId: null,
+  apiBase: "http://127.0.0.1:8000",
+  lastPayload: null,
+  lastActionError: null,
+  currentDocument: null,
+  selectedPath: null,
+  loading: false,
+  sessions: [],
+  showArchived: false,
+  archivedPanelCollapsed: false,
+};
