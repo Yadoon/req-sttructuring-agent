@@ -116,9 +116,9 @@ class SkillManager:
             return []
         return [f for f in skill.get("fields", []) if f.get("required", False)]
 
-    def get_missing_fields(self, skill_name: str, extracted: dict) -> list[dict]:
+    def get_pending_items(self, skill_name: str, extracted: dict) -> list[dict]:
         required = self.get_required_fields(skill_name)
-        missing = []
+        pending_items = []
         for field in required:
             field_name = field["name"]
             if field_name in extracted and extracted[field_name] is not None:
@@ -132,8 +132,8 @@ class SkillManager:
                     val = None
                     break
             if val is None:
-                missing.append(field)
-        return missing
+                pending_items.append(field)
+        return pending_items
 
     def _score_match(self, text: str, aliases: list[str]) -> int:
         score = 0

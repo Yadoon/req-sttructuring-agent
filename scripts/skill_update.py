@@ -224,6 +224,10 @@ def apply_modified_fields(skill_data, modified):
     for mod in modified:
         for f in skill_data.get("fields", []):
             if f.get("name") == mod["name"]: f.update(mod.get("changes", {}))
+def mark_deprecated_fields(skill_data, deprecated_names):
+    for field in skill_data.get("fields", []):
+        if field.get("name") in deprecated_names:
+            field["deprecated"] = True
 def bump_version(meta: dict) -> str:
     parts = meta.get("version", "1.0").split("."); meta["version"] = f"{parts[0]}.{int(parts[1])+1}"; return meta["version"]
 def build_incremental_entry(version, corpus_file, diff_result, model, status):

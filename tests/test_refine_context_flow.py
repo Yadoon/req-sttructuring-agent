@@ -17,7 +17,7 @@ class _RefineAI:
                     "activity": {"name": "每月签到礼包"},
                     "time": {"end": "明天"},
                 },
-                "missing_fields": [],
+                "pending_items": [],
                 "confidence": 0.8,
                 "notes": [],
             }
@@ -41,7 +41,7 @@ def test_refine_structured_uses_previous_extraction_not_legacy_flat_path():
                 "schema_version": "draft",
                 "activity": {"name": "每月签到礼包"},
             },
-            "missing_fields": [{"path": "time.end", "reason": "Missing required field"}],
+            "pending_items": [{"path": "time.end", "reason": "Missing required field"}],
             "confidence": 0.5,
             "notes": [],
         }

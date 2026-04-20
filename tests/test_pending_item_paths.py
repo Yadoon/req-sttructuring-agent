@@ -25,7 +25,7 @@ def test_pending_items_paths_are_canonicalized_from_extraction():
         {
             "status": "need_more_info",
             "document": _document_payload(),
-            "missing_fields": [
+            "pending_items": [
                 {"path": "SourceFacts[0].id", "reason": "missing fact id"},
                 {"path": "DerivedLogic[0].description", "reason": "missing logic name"},
                 {"path": "TestCases[0].scenario", "reason": "missing case title"},
@@ -49,10 +49,9 @@ def test_pending_items_paths_are_canonicalized_from_question_plan():
     plan = QuestionPlan.model_validate(
         {
             "status": "need_more_info",
-            "missing_fields": [
+            "pending_items": [
                 {"path": "TestCases[0].group", "reason": "missing case group"},
             ],
-            "questions": [],
         }
     )
 

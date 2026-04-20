@@ -35,7 +35,7 @@ class DummyInstructorChat:
                     "coverage": None,
                     "audit": None,
                 },
-                "missing_fields": [],
+                "pending_items": [],
                 "confidence": 0.91,
                 "notes": [],
             }
@@ -73,7 +73,7 @@ def test_instructor_structured_client_returns_pydantic_model():
                 "field_strategy": {},
             },
             "current_document": None,
-            "missing_fields": [],
+            "pending_items": [],
             "conversation_history": [{"role": "user", "content": "五一礼包"}],
             "similar_cases": [],
         }
@@ -108,7 +108,7 @@ def test_instructor_structured_client_raises_on_invalid_output(monkeypatch):
                 "field_strategy": {},
             },
             "current_document": None,
-            "missing_fields": [],
+            "pending_items": [],
             "conversation_history": [{"role": "user", "content": "五一礼包"}],
             "similar_cases": [],
         }

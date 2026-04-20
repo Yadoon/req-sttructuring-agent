@@ -166,7 +166,29 @@ class LLMClient:
         tool_parameters: dict,
         temperature: float = 0.3,
     ) -> LLMJSONTrace:
+        logger.info(
+            "LLM tool route requested: "
+            f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
+            f"supports_structured_outputs={self._supports_structured_outputs} "
+            f"tool={tool_name} has_tools_payload={bool(tool_parameters)} has_tool_choice=True"
+        )
+        llm_logger.info(
+            "LLM tool route requested: "
+            f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
+            f"supports_structured_outputs={self._supports_structured_outputs} "
+            f"tool={tool_name} has_tools_payload={bool(tool_parameters)} has_tool_choice=True"
+        )
         if not self._supports_structured_outputs or getattr(self, "_structured_output_mode", "json_object") != "tool_use":
+            logger.info(
+                "LLM tool route fallback to plain JSON: "
+                f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
+                f"tool={tool_name}"
+            )
+            llm_logger.info(
+                "LLM tool route fallback to plain JSON: "
+                f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
+                f"tool={tool_name}"
+            )
             raw = self.chat(messages, temperature=temperature)
             try:
                 return LLMJSONTrace(parsed=self._parse_json_payload(raw), raw_response=raw)
@@ -195,6 +217,16 @@ class LLMClient:
             ],
             "tool_choice": {"type": "function", "function": {"name": tool_name}},
         }
+        logger.info(
+            "LLM tool route using tool schema: "
+            f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
+            f"tool={tool_name} tools_count={len(create_kwargs['tools'])} tool_choice={create_kwargs['tool_choice']}"
+        )
+        llm_logger.info(
+            "LLM tool route using tool schema: "
+            f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
+            f"tool={tool_name} tools_count={len(create_kwargs['tools'])} tool_choice={create_kwargs['tool_choice']}"
+        )
 
         try:
             response = self._client.chat.completions.create(**create_kwargs)
@@ -216,6 +248,16 @@ class LLMClient:
 
             tool_call = tool_calls[0]
             arguments = getattr(tool_call.function, "arguments", "") or "{}"
+            logger.info(
+                "LLM tool call returned: "
+                f"model={self._model} tool={tool_name} tool_call_name={getattr(tool_call.function, 'name', None)} "
+                f"arguments_type={type(arguments).__name__}"
+            )
+            llm_logger.info(
+                "LLM tool call returned: "
+                f"model={self._model} tool={tool_name} tool_call_name={getattr(tool_call.function, 'name', None)} "
+                f"arguments_type={type(arguments).__name__}"
+            )
             parsed = json.loads(arguments)
             raw_response = arguments
 

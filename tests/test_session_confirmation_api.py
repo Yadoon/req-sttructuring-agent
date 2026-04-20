@@ -26,7 +26,7 @@ class _StubConversation:
                 "conversation_history": [],
                 "similar_cases": [],
                 "pending_items": [],
-                "missing_fields": [],
+                "pending_items": [],
                 "archive_state": "open",
                 "stage": "draft_requirement",
             },

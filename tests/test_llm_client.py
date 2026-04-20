@@ -4,7 +4,7 @@ from structuring.llm_client import LLMClient
 
 
 def test_parse_json_payload_accepts_plain_json():
-    payload = LLMClient._parse_json_payload('{"status":"need_more_info","missing_fields":[]}')
+    payload = LLMClient._parse_json_payload('{"status":"need_more_info","pending_items":[]}')
     assert payload["status"] == "need_more_info"
 
 

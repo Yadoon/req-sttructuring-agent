@@ -9,22 +9,9 @@ class InvalidExtractionEngine:
             {
                 "status": "invalid",
                 "document": {
-                    "schema_version": "1.0",
-                    "metadata": {
-                        "project_id": "demo",
-                        "requirement_id": "REQ-UNKNOWN",
-                        "source_type": "manual",
-                        "source_uri": "",
-                        "language": "zh-CN",
-                        "generated_at": "2026-04-13T00:00:00+08:00",
-                    },
-                    "source_facts": [],
-                    "derived_logic": [],
-                    "test_cases": [],
-                    "coverage": None,
-                    "audit": None,
+                    "schema_version": "draft",
                 },
-                "missing_fields": ["model_output_unstructured"],
+                "pending_items": ["model_output_unstructured"],
                 "confidence": 0.0,
                 "notes": ["LLM parse error: invalid JSON"],
                 "raw_response": "not json",
@@ -62,16 +49,8 @@ class _DummyQuestionAI:
         return LLMJSONTrace(
             parsed={
                 "status": "need_more_info",
-                "missing_fields": [
+                "pending_items": [
                     {"path": "time.end", "reason": "Missing required field", "priority": "high"}
-                ],
-                "questions": [
-                    {
-                        "field": "time.end",
-                        "question": "When does it end?",
-                        "reason": "Need end time",
-                        "priority": "high",
-                    }
                 ],
             },
             raw_response='{"status":"need_more_info"}',
@@ -89,22 +68,9 @@ class _NeedMoreEngine:
             {
                 "status": "need_more_info",
                 "document": {
-                    "schema_version": "1.0",
-                    "metadata": {
-                        "project_id": "demo",
-                        "requirement_id": "REQ-UNKNOWN",
-                        "source_type": "manual",
-                        "source_uri": "",
-                        "language": "zh-CN",
-                        "generated_at": "2026-04-13T00:00:00+08:00",
-                    },
-                    "source_facts": [],
-                    "derived_logic": [],
-                    "test_cases": [],
-                    "coverage": None,
-                    "audit": None,
+                    "schema_version": "draft",
                 },
-                "missing_fields": [
+                "pending_items": [
                     {"path": "time.end", "reason": "Missing required field", "priority": "high"}
                 ],
                 "confidence": 0.5,
@@ -121,7 +87,7 @@ def test_structured_conversation_uses_questioner_agent_for_followups():
     convo = StructuredConversation(_NeedMoreEngine())
     payload = convo.handle_input("five one gift pack")
     assert payload["question_plan"] is not None
-    assert payload["question_plan"].questions[0].field == "time.end"
+    assert payload["question_plan"].pending_items[0].path == "time.end"
     assert convo.round == 1
     assert convo.document is not None
     assert convo.extraction is not None

@@ -100,7 +100,7 @@ class StructuredConversation:
 
         plan = self._build_question_plan(extraction)
         self._coordinator.update_question_plan(plan)
-        message = self._format_questions(plan)
+        message = self._format_pending_items_message(plan)
         return self._build_response(
             message,
             StructuredConversationState.NEED_MORE_INFO,
@@ -140,7 +140,7 @@ class StructuredConversation:
                 )
             plan = self._build_question_plan(extraction)
             self._coordinator.update_question_plan(plan)
-            message = self._format_questions(plan)
+            message = self._format_pending_items_message(plan)
             return self._build_response(
                 message,
                 StructuredConversationState.NEED_MORE_INFO,
@@ -172,7 +172,7 @@ class StructuredConversation:
 
         plan = self._build_question_plan(extraction)
         self._coordinator.update_question_plan(plan)
-        message = self._format_questions(plan)
+        message = self._format_pending_items_message(plan)
         return self._build_response(
             message,
             StructuredConversationState.NEED_MORE_INFO,
@@ -182,44 +182,33 @@ class StructuredConversation:
         )
 
     def _build_question_plan(self, extraction: ExtractionResult) -> QuestionPlan | None:
-        missing = extraction.missing_fields
-        if not missing:
+        pending = extraction.pending_items
+        if not pending:
             return None
 
+        logger.info(
+            "Structured conversation planner: pending_items "
+            f"pending_items={len(pending)} "
+            f"questioner={'enabled' if self._questioner is not None else 'disabled'}"
+        )
         plan_context = self._coordinator.build_turn_context(self._coordinator.context.last_user_input or "")
         if self._questioner is not None:
             plan = self._questioner.plan(plan_context)
-            filtered = self._coordinator.dedupe_questions([q.model_dump() for q in plan.questions])
-            if len(filtered) != len(plan.questions):
-                plan = QuestionPlan.model_validate({**plan.model_dump(), "questions": filtered})
-            self._coordinator.remember_questions([q["question"] for q in filtered])
             return plan
 
-        questions = [
-            {
-                "field": field.path,
-                "question": f"Please provide details for {field.path}",
-                "reason": field.reason,
-                "priority": field.priority.value,
-            }
-            for field in missing[:3]
-        ]
-        questions = self._coordinator.dedupe_questions(questions)
-        self._coordinator.remember_questions([q["question"] for q in questions])
         return QuestionPlan.model_validate(
             {
                 "status": "need_more_info",
-                "missing_fields": [field.model_dump() for field in missing],
-                "questions": questions,
+                "pending_items": [field.model_dump() for field in pending],
             }
         )
 
-    def _format_questions(self, plan: QuestionPlan | None) -> str:
-        if not plan or not plan.questions:
+    def _format_pending_items_message(self, plan: QuestionPlan | None) -> str:
+        if not plan or not plan.pending_items:
             return "structured extraction complete"
         lines = ["The current request still needs the following details:"]
-        for idx, q in enumerate(plan.questions, 1):
-            lines.append(f"{idx}. {q.question}")
+        for idx, item in enumerate(plan.pending_items[:3], 1):
+            lines.append(f"{idx}. {item.path} - {item.reason}")
         return "\n".join(lines)
 
     def _build_response(

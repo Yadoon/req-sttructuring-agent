@@ -1,21 +1,25 @@
+﻿from structuring import StructuringEngine
+from structuring.llm_client import LLMJSONTrace
 from structuring.protocol import (
     ConversationTurn,
     ExtractionResult,
-    MissingField,
+    PendingItem,
+    PendingItemQuality,
+    PendingItemStatus,
     PromptContext,
-    QuestionItem,
+    PriorityLevel,
     QuestionPlan,
+    RequirementDocument,
+    RequirementDraft,
     ValidationResult,
     WorkflowStatus,
 )
-from structuring.schema import RequirementDocument, RequirementDraft
-from structuring import StructuringEngine
 from structuring.prompt import build_extraction_prompt
 
 
 def _document_payload():
     return {
-        "schema_version": "1.0",
+        "schema_version": "draft",
         "metadata": {
             "project_id": "superfriday",
             "requirement_id": "REQ-001",
@@ -35,7 +39,7 @@ def test_extraction_result_wraps_requirement_document():
         {
             "status": "need_more_info",
             "document": _document_payload(),
-            "missing_fields": [
+            "pending_items": [
                 {
                     "path": "metadata.requirement_id",
                     "reason": "Need stable traceability",
@@ -48,48 +52,92 @@ def test_extraction_result_wraps_requirement_document():
     )
 
     assert result.status == WorkflowStatus.need_more_info
-    assert result.document.metadata["project_id"] == "superfriday"
-    assert result.missing_fields[0].path == "metadata.requirement_id"
+    assert result.document.metadata.project_id == "superfriday"
+    assert result.pending_items[0].path == "metadata.requirement_id"
 
 
-def test_extraction_result_accepts_string_missing_fields():
+def test_extraction_result_accepts_string_pending_items():
     result = ExtractionResult.model_validate(
         {
             "status": "need_more_info",
             "document": _document_payload(),
-            "missing_fields": ["metadata.requirement_id", "test_cases"],
+            "pending_items": ["metadata.requirement_id", "test_cases"],
             "confidence": 0.75,
             "notes": [],
         }
     )
 
-    assert result.missing_fields[0].path == "metadata.requirement_id"
-    assert result.missing_fields[1].path == "test_cases"
+    assert result.pending_items[0].path == "metadata.requirement_id"
+    assert result.pending_items[1].path == "test_cases"
 
 
 def test_question_plan_carries_field_bindings():
     plan = QuestionPlan.model_validate(
         {
             "status": "need_more_info",
-            "missing_fields": [
+            "pending_items": [
                 {
                     "path": "derived_logic[0].rules[0].then",
                     "reason": "Missing expected business outcome",
                 }
             ],
-            "questions": [
-                {
-                    "field": "derived_logic[0].rules[0].then",
-                    "question": "活动开启后应该允许哪些结果？",
-                    "reason": "需要补全规则结果",
-                }
-            ],
         }
     )
 
-    assert plan.questions[0].field == "derived_logic[0].rules[0].then"
-    assert plan.missing_fields[0].priority.value == "high"
+    assert plan.pending_items[0].priority.value == "high"
 
+
+def test_priority_level_includes_critical():
+    assert [level.value for level in PriorityLevel] == ["critical", "high", "medium", "low"]
+
+
+def test_pending_item_blocking_by_coerces_string():
+    item = PendingItem.model_validate(
+        {
+            "path": "test_cases[0].preconditions",
+            "reason": "Need explicit start state",
+            "blocking_by": "reward logic,TC-05",
+        }
+    )
+    assert item.blocking_by == ["reward logic", "TC-05"]
+
+
+
+
+def test_pending_item_quality_defaults_to_clear():
+    item = PendingItem.model_validate(
+        {
+            "path": "test_cases[0].preconditions",
+            "reason": "Need explicit start state",
+            "priority": "critical",
+        }
+    )
+
+    assert item.quality == PendingItemQuality.clear
+
+
+def test_pending_item_accepts_ambiguous_quality():
+    item = PendingItem.model_validate(
+        {
+            "path": "time.end",
+            "reason": "The end time is unclear",
+            "priority": "high",
+            "quality": "ambiguous",
+        }
+    )
+
+    assert item.quality == PendingItemQuality.ambiguous
+
+
+def test_pending_item_details_default_to_empty_list():
+    item = PendingItem.model_validate(
+        {
+            "path": "time.end",
+            "reason": "The end time is unclear",
+        }
+    )
+
+    assert item.details == []
 
 def test_validation_result_reports_errors():
     result = ValidationResult.model_validate(
@@ -116,19 +164,53 @@ def test_prompt_context_keeps_state_together():
             "skill_name": "gift_pack",
             "skill_spec": {"goal": "extract gift pack requirements"},
             "current_document": _document_payload(),
-            "missing_fields": [
+            "pending_items": [
                 {"path": "test_cases", "reason": "Need at least one case"}
             ],
             "conversation_history": [
-                {"role": "user", "content": "请帮我整理礼包活动需求"}
+                {"role": "user", "content": "Please help me organize the gift pack requirement."}
             ],
-            "similar_cases": [{"text": "礼包活动示例"}],
+            "similar_cases": [{"text": "绀煎寘娲诲姩绀轰緥"}],
         }
     )
 
     assert ctx.skill_name == "gift_pack"
-    assert isinstance(ctx.current_document, RequirementDocument)
+    assert isinstance(ctx.current_document, RequirementDraft)
     assert ctx.conversation_history[0].role == "user"
+
+
+def test_test_case_preconditions_are_structured():
+    draft = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "test_cases": [
+                {
+                    "title": "home entry and pray",
+                    "preconditions": [
+                        {
+                            "kind": "current_location",
+                            "scope": "test_case",
+                            "value": "澶у巺",
+                            "must_be_true": True,
+                            "blocking": True,
+                        }
+                    ],
+                    "steps": [
+                        {
+                            "kind": "navigate",
+                            "scope": "test_case",
+                            "action": "杩涘叆瀹跺洯",
+                            "target": "home_entry",
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    assert draft.test_cases[0].preconditions[0].kind.value == "current_location"
+    assert draft.test_cases[0].preconditions[0].value == "澶у巺"
+    assert draft.test_cases[0].steps[0].kind == "navigate"
 
 
 def test_extraction_prompt_includes_current_document_context():
@@ -137,11 +219,11 @@ def test_extraction_prompt_includes_current_document_context():
             "skill_name": "gift_pack",
             "skill_spec": {"goal": "extract gift pack requirements"},
             "current_document": _document_payload(),
-            "missing_fields": [
+            "pending_items": [
                 {"path": "test_cases", "reason": "Need at least one case"}
             ],
             "conversation_history": [
-                {"role": "user", "content": "补充：基础奖励是100元宝"}
+                {"role": "user", "content": "琛ュ厖锛氬熀纭€濂栧姳鏄?00鍏冨疂"}
             ],
             "similar_cases": [],
         }
@@ -165,56 +247,59 @@ def test_engine_normalizes_chinese_top_level_keys():
     engine = object.__new__(StructuringEngine)
     normalized = engine._normalize_llm_keys(
         {
-            "状态": "need_more_info",
-            "文档": {"schema版本": "1.0", "元数据": {}, "事实": [], "逻辑": [], "用例": []},
-            "缺失字段": [{"路径": "metadata.requirement_id", "原因": "missing"}],
-            "置信度": 0.5,
-            "备注": [],
+            "status": "need_more_info",
+            "document": {"schema_version": "1.0", "metadata": {}, "source_facts": [], "derived_logic": [], "test_cases": []},
+            "pending_items": [{"path": "metadata.requirement_id", "reason": "missing"}],
+            "confidence": 0.5,
+            "notes": [],
         }
     )
 
     assert normalized["status"] == "need_more_info"
     assert normalized["document"]["schema_version"] == "1.0"
-    assert normalized["missing_fields"][0]["path"] == "metadata.requirement_id"
+    assert normalized["pending_items"][0]["path"] == "metadata.requirement_id"
 
 
-def test_engine_normalizes_english_missing_fields_aliases():
+def test_engine_normalizes_english_pending_items_aliases():
     engine = object.__new__(StructuringEngine)
     normalized = engine._normalize_llm_keys(
         {
             "status": "need_more_info",
-            "MissingFields": [{"path": "metadata.requirement_id", "reason": "missing"}],
+            "PendingItems": [{"path": "metadata.requirement_id", "reason": "missing"}],
         }
     )
 
-    assert "MissingFields" not in normalized
-    assert normalized["missing_fields"][0]["path"] == "metadata.requirement_id"
+    assert "PendingItems" not in normalized
+    assert normalized["pending_items"][0]["path"] == "metadata.requirement_id"
 
 
-def test_to_missing_field_prefers_field_and_suggested_question():
+def test_to_pending_item_prefers_field_and_suggested_question():
     engine = object.__new__(StructuringEngine)
-    missing = engine._to_missing_field(
+    pending = engine._to_pending_item(
         {
             "field": "purchase.price",
-            "suggested_question": "请确认是否需要付费购买",
+            "suggested_question": "Should this purchase require payment?",
             "priority": "high",
         }
     )
 
-    assert missing.path == "purchase.price"
-    assert missing.reason == "请确认是否需要付费购买"
-    assert missing.priority.value == "high"
+    assert pending.path == "purchase.price"
+    assert pending.reason == "Should this purchase require payment?"
+    assert pending.priority.value == "high"
 
 
-def test_api_missing_fields_use_path_reason_priority():
+def test_api_pending_items_use_path_reason_priority():
     info = {
         "path": "purchase.price",
-        "reason": "请确认是否需要付费购买",
+        "reason": "Should this purchase require payment?",
         "priority": "high",
     }
 
     assert info == {
         "path": "purchase.price",
-        "reason": "请确认是否需要付费购买",
+        "reason": "Should this purchase require payment?",
         "priority": "high",
     }
+
+
+

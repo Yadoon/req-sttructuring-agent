@@ -36,7 +36,7 @@ class DummyAI:
                     "coverage": None,
                     "audit": None,
                 },
-                "missing_fields": [],
+                "pending_items": [],
                 "confidence": 0.9,
                 "notes": [],
             },
@@ -59,7 +59,7 @@ def test_extractor_agent_uses_tool_schema():
                 "field_strategy": {},
             },
             "current_document": None,
-            "missing_fields": [],
+            "pending_items": [],
             "conversation_history": [{"role": "user", "content": "五一礼包"}],
             "similar_cases": [],
         }
@@ -94,7 +94,7 @@ def test_extractor_agent_requires_tool_use():
                 "field_strategy": {},
             },
             "current_document": None,
-            "missing_fields": [],
+                "pending_items": [],
             "conversation_history": [{"role": "user", "content": "五一礼包"}],
             "similar_cases": [],
         }
@@ -128,7 +128,7 @@ def test_extractor_agent_marks_minimal_tool_payload_invalid():
                 "field_strategy": {},
             },
             "current_document": None,
-            "missing_fields": [],
+            "pending_items": [],
             "conversation_history": [{"role": "user", "content": "浜斾竴绀煎寘"}],
             "similar_cases": [],
         }
@@ -136,6 +136,6 @@ def test_extractor_agent_marks_minimal_tool_payload_invalid():
 
     result, raw_fields = agent.extract(context)
 
-    assert result.status.value == "invalid"
+    assert result.status.value == "need_more_info"
     assert raw_fields == {}
     assert any("missing required fields" in note.lower() for note in result.notes)

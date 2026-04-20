@@ -1,10 +1,14 @@
 from structuring import StructuringEngine
 from structuring.llm_client import LLMClient
-from structuring.prompt import build_extraction_tool_spec, build_question_plan_tool_spec
-from structuring.protocol import ExtractionResult, MissingField, QuestionPlan
+from structuring.prompt import (
+    build_atomic_action_plan_tool_spec,
+    build_extraction_tool_spec,
+    build_question_plan_tool_spec,
+)
+from structuring.protocol import ExtractionResult, PendingItem, PendingItemStatus, PriorityLevel, QuestionPlan
 
 
-def test_extraction_result_coerces_string_missing_fields():
+def test_extraction_result_coerces_string_pending_items():
     result = ExtractionResult.model_validate(
         {
             "status": "need_more_info",
@@ -24,41 +28,45 @@ def test_extraction_result_coerces_string_missing_fields():
                 "coverage": None,
                 "audit": None,
             },
-            "missing_fields": ["metadata.requirement_id"],
+            "pending_items": ["metadata.requirement_id"],
             "confidence": 0.9,
             "notes": [],
         }
     )
 
-    assert isinstance(result.missing_fields[0], MissingField)
-    assert result.missing_fields[0].path == "metadata.requirement_id"
-    assert result.missing_fields[0].reason == "Missing required field"
+    assert isinstance(result.pending_items[0], PendingItem)
+    assert result.pending_items[0].path == "metadata.requirement_id"
+    assert result.pending_items[0].status == PendingItemStatus.missing
 
 
-def test_question_plan_coerces_string_missing_fields():
+def test_question_plan_coerces_string_pending_items():
     plan = QuestionPlan.model_validate(
         {
             "status": "need_more_info",
-            "missing_fields": ["test_cases"],
-            "questions": [],
+            "pending_items": ["test_cases"],
         }
     )
 
-    assert plan.missing_fields[0].path == "test_cases"
-    assert plan.missing_fields[0].priority.value == "high"
+    assert plan.pending_items[0].path == "test_cases"
+    assert plan.pending_items[0].priority == PriorityLevel.high
 
 
 def test_tool_specs_track_protocol_models():
     extraction_spec = build_extraction_tool_spec()
     question_spec = build_question_plan_tool_spec()
+    atomic_spec = build_atomic_action_plan_tool_spec()
 
     assert extraction_spec["name"] == "extract_requirement"
     assert question_spec["name"] == "build_question_plan"
     assert "properties" in extraction_spec["parameters"]
     assert "properties" in question_spec["parameters"]
     assert "document" in extraction_spec["parameters"]["properties"]
-    assert "missing_fields" in extraction_spec["parameters"]["properties"]
+    assert "pending_items" in extraction_spec["parameters"]["properties"]
     assert "document" in extraction_spec["parameters"]["required"]
+    assert atomic_spec["name"] == "build_atomic_action_plan"
+    assert "route_steps" in atomic_spec["parameters"]["properties"]
+    assert "branch_rules" in atomic_spec["parameters"]["properties"]
+    assert "preconditions" in atomic_spec["parameters"]["properties"]
 
 
 def test_provider_alias_defaults_to_anthropic_support():
@@ -72,21 +80,28 @@ def test_provider_alias_defaults_to_anthropic_support():
     assert client._supports_structured_outputs is True
 
 
-def test_normalize_llm_keys_maps_missing_fields_aliases():
+def test_normalize_llm_keys_maps_pending_items_aliases():
     engine = object.__new__(StructuringEngine)
     normalized = engine._normalize_llm_keys(
         {
             "status": "need_more_info",
-            "MissingFields": [
+            "PendingItems": [
                 {
-                    "field": "purchase.price",
-                    "suggested_question": "Need price",
+                    "path": "purchase.price",
+                    "reason": "Need price",
                     "priority": "medium",
                 }
             ],
         }
     )
 
-    assert "MissingFields" not in normalized
-    assert normalized["missing_fields"][0]["path"] == "purchase.price"
-    assert normalized["missing_fields"][0]["reason"] == "Need price"
+    assert "PendingItems" not in normalized
+    assert normalized["pending_items"][0]["path"] == "purchase.price"
+    assert normalized["pending_items"][0]["reason"] == "Need price"
+
+
+def test_atomic_action_plan_priority_level_is_exposed_in_schema():
+    question_spec = build_question_plan_tool_spec()
+    priority_schema = question_spec["parameters"]["$defs"]["PriorityLevel"]
+
+    assert priority_schema["enum"] == ["critical", "high", "medium", "low"]

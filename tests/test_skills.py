@@ -48,11 +48,11 @@ class TestSkillManager:
         assert "purchase.limit_per_user" in field_names
         assert "content.items" in field_names
 
-    def test_missing_fields(self):
+    def test_pending_items(self):
         manager = SkillManager()
-        missing = manager.get_missing_fields("礼包", {})
+        pending_items = manager.get_pending_items("礼包", {})
         required = manager.get_required_fields("礼包")
-        assert len(missing) == len(required)
+        assert len(pending_items) == len(required)
 
     def test_partial_fields(self):
         manager = SkillManager()
@@ -60,13 +60,13 @@ class TestSkillManager:
             "activity": {"name": "每月签到礼包"},
             "time": {"start": "2026-04-10T12:00+08:00"},
         }
-        missing = manager.get_missing_fields("礼包", extracted)
-        missing_names = [f["name"] for f in missing]
-        assert "activity.name" not in missing_names
-        assert "time.start" not in missing_names
-        assert "purchase.limit_per_user" in missing_names
+        pending_items = manager.get_pending_items("礼包", extracted)
+        pending_names = [f["name"] for f in pending_items]
+        assert "activity.name" not in pending_names
+        assert "time.start" not in pending_names
+        assert "purchase.limit_per_user" in pending_names
 
     def test_no_match(self):
         manager = SkillManager()
-        matches = manager.match("这是一个完全无关的话题")
+        matches = manager.match("杩欐槸涓€涓畬鍏ㄦ棤鍏崇殑璇濋")
         assert len(matches) == 0

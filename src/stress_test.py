@@ -58,7 +58,7 @@ def run_stress_test():
             status = result.get("status", "unknown")
             matched = result.get("matched_skills", [])
             extracted_count = len(result.get("extracted_fields", {}))
-            missing_count = len(result.get("missing_fields", []))
+            missing_count = len(result.get("pending_items", []))
 
             # 简单的自动化评估
             grade = "✅"

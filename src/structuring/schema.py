@@ -68,6 +68,16 @@ class AssertionType(str, Enum):
     style = "style"
 
 
+class RouteStepKind(str, Enum):
+    navigate = "navigate"
+    click = "click"
+    confirm = "confirm"
+    wait = "wait"
+    branch = "branch"
+    retry = "retry"
+    assert_ = "assert"
+
+
 class Evidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -117,6 +127,7 @@ class DerivedLogic(BaseModel):
 
 class TestStep(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    __test__ = False
 
     step_id: Annotated[str, Field(pattern=r"^S-\d{3,}$")]
     action_type: ActionType
@@ -127,6 +138,7 @@ class TestStep(BaseModel):
 
 class TestAssertion(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    __test__ = False
 
     assert_type: AssertionType
     target: str = Field(min_length=1)
@@ -135,6 +147,15 @@ class TestAssertion(BaseModel):
 
 class TestDataItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    name: str = Field(min_length=1)
+    value: str | int | float | bool | list | dict | None
+
+
+class TestDataItemDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
 
     name: str = Field(min_length=1)
     value: str | int | float | bool | list | dict | None
@@ -142,6 +163,7 @@ class TestDataItem(BaseModel):
 
 class TestCase(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    __test__ = False
 
     case_id: Annotated[str, Field(pattern=r"^TC-\d{3,}$")]
     title: str = Field(min_length=1)
@@ -180,20 +202,265 @@ class AuditReport(BaseModel):
     issues: list[AuditIssue] = Field(default_factory=list)
 
 
+class EvidenceDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_ref: str | None = None
+    quote: str | None = None
+    location: str | None = None
+
+
+class ActivityInfoDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    activity_type: str | None = None
+    scope: str | None = None
+    entry_point: str | None = None
+    summary: str | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class CheckinInfoDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    method: str | None = None
+    trigger: str | None = None
+    login_required: bool | None = None
+    device_required: bool | None = None
+    conditions: list[str] = Field(default_factory=list)
+
+
+class TimeInfoDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start: str | None = None
+    end: str | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    timezone: str | None = None
+    recurrence: str | None = None
+    window_desc: str | None = None
+
+
+class EligibilityInfoDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_scope: str | None = None
+    account_status: str | None = None
+    region: str | None = None
+    level_requirement: str | None = None
+    other_constraints: list[str] = Field(default_factory=list)
+
+
+class ParticipationInfoDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str | None = None
+    times_limit: str | None = None
+    repeatable: bool | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class ExceptionRuleDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule: str
+    condition: str | None = None
+    effect: str | None = None
+    priority: str = "medium"
+
+
+class DataRequirementsDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    required_fields: list[str] = Field(default_factory=list)
+    optional_fields: list[str] = Field(default_factory=list)
+    source_systems: list[str] = Field(default_factory=list)
+    validation_notes: list[str] = Field(default_factory=list)
+
+
+class PreconditionKind(str, Enum):
+    current_location = "current_location"
+    entry_path = "entry_path"
+    account_state = "account_state"
+    feature_state = "feature_state"
+    environment_state = "environment_state"
+    data_state = "data_state"
+    permission_state = "permission_state"
+    sdk_state = "sdk_state"
+
+
+class PreconditionScope(str, Enum):
+    test_case = "test_case"
+    atomic_plan = "atomic_plan"
+    step = "step"
+
+
+class PreconditionDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: PreconditionKind
+    scope: PreconditionScope
+    value: str = Field(min_length=1)
+    must_be_true: bool = True
+    blocking: bool = True
+    priority: str = "high"
+    notes: list[str] = Field(default_factory=list)
+
+
+class DraftMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str | None = None
+    requirement_id: str | None = None
+    source_type: str | None = None
+    source_uri: str | None = None
+    language: str | None = None
+    generated_at: str | None = None
+    schema_source: str | None = None
+
+
+class SourceFactDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fact_id: str | None = None
+    fact_type: str | None = None
+    text: str = Field(min_length=1)
+    evidence: list[EvidenceDraft] = Field(default_factory=list)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class RuleDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    when: str | None = None
+    then: str | None = None
+
+
+class StateChangeDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    field: str | None = None
+    from_: str | None = Field(default=None, alias="from")
+    to: str | None = None
+
+
+class DerivedLogicDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    logic_id: str | None = None
+    logic_type: str | None = None
+    name: str = Field(min_length=1)
+    source_fact_ids: list[str] = Field(default_factory=list)
+    preconditions: list[str] = Field(default_factory=list)
+    rules: list[RuleDraft] = Field(default_factory=list)
+    state_changes: list[StateChangeDraft] = Field(default_factory=list)
+    exceptions: list[str] = Field(default_factory=list)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class TestStepDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    kind: str
+    scope: str = "test_case"
+    action: str = Field(min_length=1)
+    target: str | None = None
+    expected: str | None = None
+    must_be_true: bool = True
+    blocking: bool = True
+    priority: str = "high"
+    notes: list[str] = Field(default_factory=list)
+
+
+class TestAssertionDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    kind: str
+    scope: str = "test_case"
+    target: str | None = None
+    expected_value: str | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class TestCaseDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    case_id: str | None = None
+    title: str | None = None
+    test_level: str | None = None
+    priority: str | None = None
+    type: str | None = None
+    linked_logic_ids: list[str] = Field(default_factory=list)
+    preconditions: list[PreconditionDraft] = Field(default_factory=list)
+    test_data: list[TestDataItemDraft] = Field(default_factory=list)
+    steps: list[TestStepDraft] = Field(default_factory=list)
+    assertions: list[TestAssertionDraft] = Field(default_factory=list)
+    postconditions: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    expected: str | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class RouteStepDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    step_id: str | None = None
+    kind: RouteStepKind
+    action: str = Field(min_length=1)
+    target: str | None = None
+    expected: str | None = None
+    condition: str | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class BranchRuleDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    when: str = Field(min_length=1)
+    then: str = Field(min_length=1)
+    reason: str | None = None
+
+
+class AtomicActionPlanDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    plan_id: str | None = None
+    case_id: str | None = None
+    title: str = Field(min_length=1)
+    start_state: str | None = None
+    entry_point: str | None = None
+    preconditions: list[PreconditionDraft] = Field(default_factory=list)
+    route_steps: list[RouteStepDraft] = Field(default_factory=list)
+    branch_rules: list[BranchRuleDraft] = Field(default_factory=list)
+    fallback_steps: list[RouteStepDraft] = Field(default_factory=list)
+    expected_outcomes: list[str] = Field(default_factory=list)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
 class RequirementDraft(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     schema_version: str = Field(default="draft")
-    activity: dict | None = None
-    checkin: dict | None = None
-    time: dict | None = None
-    eligibility: dict | None = None
-    participation: dict | None = None
-    exception_rules: list[dict] = Field(default_factory=list)
-    data_requirements: dict | None = None
-    source_facts: list[dict] = Field(default_factory=list)
-    derived_logic: list[dict] = Field(default_factory=list)
-    test_cases: list[dict] = Field(default_factory=list)
+    metadata: DraftMetadata | None = None
+    activity: ActivityInfoDraft | None = None
+    checkin: CheckinInfoDraft | None = None
+    time: TimeInfoDraft | None = None
+    eligibility: EligibilityInfoDraft | None = None
+    participation: ParticipationInfoDraft | None = None
+    exception_rules: list[ExceptionRuleDraft] = Field(default_factory=list)
+    data_requirements: DataRequirementsDraft | None = None
+    source_facts: list[SourceFactDraft] = Field(default_factory=list)
+    derived_logic: list[DerivedLogicDraft] = Field(default_factory=list)
+    test_cases: list[TestCaseDraft] = Field(default_factory=list)
+    atomic_action_plans: list[AtomicActionPlanDraft] = Field(default_factory=list)
 
 
 class RequirementDocument(BaseModel):
@@ -227,25 +494,48 @@ class RequirementDocument(BaseModel):
 
 __all__ = [
     "ActionType",
+    "AtomicActionPlanDraft",
     "AssertionType",
+    "ActivityInfoDraft",
     "AuditIssue",
     "AuditReport",
+    "CheckinInfoDraft",
+    "DataRequirementsDraft",
+    "DerivedLogicDraft",
+    "EvidenceDraft",
     "CoverageReport",
+    "DraftMetadata",
+    "EligibilityInfoDraft",
+    "ExceptionRuleDraft",
     "DerivedLogic",
     "Evidence",
     "FactType",
+    "PreconditionDraft",
+    "PreconditionKind",
+    "PreconditionScope",
     "LogicType",
     "Priority",
+    "ParticipationInfoDraft",
     "RequirementDraft",
     "RequirementDocument",
+    "RouteStepKind",
     "requirement_confirmation_details",
+    "RouteStepDraft",
     "Rule",
+    "RuleDraft",
+    "BranchRuleDraft",
     "SourceFact",
+    "SourceFactDraft",
+    "StateChangeDraft",
     "StateChange",
+    "TestAssertionDraft",
     "TestAssertion",
+    "TestCaseDraft",
     "TestCase",
+    "TestStepDraft",
     "TestDataItem",
     "TestLevel",
+    "TimeInfoDraft",
     "TestStep",
     "TestType",
 ]
@@ -256,16 +546,113 @@ def materialize_requirement_document(document: RequirementDraft | RequirementDoc
         return document
 
     payload = document.model_dump()
+    source_facts = [_materialize_source_fact(item) for item in payload.get("source_facts", [])]
+    derived_logic = [_materialize_derived_logic(item) for item in payload.get("derived_logic", [])]
+    test_cases = [_materialize_test_case(item) for item in payload.get("test_cases", [])]
     normalized = {
         "schema_version": payload.get("schema_version", "1.0"),
         "metadata": payload.get("metadata"),
-        "source_facts": payload.get("source_facts", []),
-        "derived_logic": payload.get("derived_logic", []),
-        "test_cases": payload.get("test_cases", []),
+        "source_facts": source_facts,
+        "derived_logic": derived_logic,
+        "test_cases": test_cases,
         "coverage": payload.get("coverage"),
         "audit": payload.get("audit"),
     }
     return RequirementDocument.model_validate(normalized)
+
+
+def _materialize_source_fact(item: dict) -> dict:
+    if not isinstance(item, dict):
+        return item
+    normalized = dict(item)
+    normalized.pop("text", None)
+    if "fact_id" not in normalized and "id" in normalized:
+        normalized["fact_id"] = normalized.pop("id")
+    if "fact_type" not in normalized and "type" in normalized:
+        normalized["fact_type"] = normalized.pop("type")
+    return normalized
+
+
+def _materialize_derived_logic(item: dict) -> dict:
+    if not isinstance(item, dict):
+        return item
+    normalized = dict(item)
+    if "logic_id" not in normalized and "id" in normalized:
+        normalized["logic_id"] = normalized.pop("id")
+    if "logic_type" not in normalized and "type" in normalized:
+        normalized["logic_type"] = normalized.pop("type")
+    return normalized
+
+
+def _materialize_test_case(item: dict) -> dict:
+    if not isinstance(item, dict):
+        return item
+    normalized = dict(item)
+    normalized.pop("expected", None)
+    test_data = normalized.get("test_data", [])
+    if isinstance(test_data, list):
+        normalized["test_data"] = [_materialize_test_data_item(data) for data in test_data]
+    preconditions = normalized.get("preconditions", [])
+    if isinstance(preconditions, list):
+        normalized["preconditions"] = [
+            p.get("value", str(p)) if isinstance(p, dict) else str(p) for p in preconditions
+        ]
+    steps = normalized.get("steps", [])
+    if isinstance(steps, list):
+        normalized["steps"] = [_materialize_test_step(step) for step in steps]
+    assertions = normalized.get("assertions", [])
+    if isinstance(assertions, list):
+        normalized["assertions"] = [_materialize_test_assertion(item) for item in assertions]
+    if "case_id" not in normalized and "id" in normalized:
+        normalized["case_id"] = normalized.pop("id")
+    if "test_level" not in normalized and "level" in normalized:
+        normalized["test_level"] = normalized.pop("level")
+    if "priority" in normalized and isinstance(normalized["priority"], str):
+        normalized["priority"] = normalized["priority"].upper()
+    return normalized
+
+
+def _materialize_test_data_item(item: dict) -> dict:
+    if not isinstance(item, dict):
+        return item
+    normalized = dict(item)
+    if "name" not in normalized and "key" in normalized:
+        normalized["name"] = normalized.pop("key")
+    return normalized
+
+
+def _materialize_test_step(item: dict) -> dict:
+    if not isinstance(item, dict):
+        return item
+    normalized = dict(item)
+    normalized.pop("expected", None)
+    normalized.pop("must_be_true", None)
+    normalized.pop("blocking", None)
+    normalized.pop("priority", None)
+    normalized.pop("notes", None)
+    if "action_type" not in normalized and "kind" in normalized:
+        normalized["action_type"] = normalized.pop("kind")
+    if "step_id" not in normalized and "id" in normalized:
+        normalized["step_id"] = normalized.pop("id")
+    return normalized
+
+
+def _materialize_test_assertion(item: dict) -> dict:
+    if not isinstance(item, dict):
+        return item
+    normalized = dict(item)
+    normalized.pop("notes", None)
+    if "assert_type" not in normalized and "kind" in normalized:
+        kind = normalized.pop("kind")
+        if kind == "state":
+            normalized["assert_type"] = "state"
+        elif kind == "ui":
+            normalized["assert_type"] = "ui"
+        elif kind == "api":
+            normalized["assert_type"] = "api"
+        else:
+            normalized["assert_type"] = str(kind)
+    return normalized
 
 
 def requirement_confirmation_details(
@@ -288,6 +675,7 @@ def requirement_confirmation_details(
         "data_requirements",
         "source_facts",
         "derived_logic",
+        "test_cases",
     ]
     has_requirement_content = any(payload.get(section) for section in meaningful_sections)
     if has_requirement_content:

@@ -9,7 +9,7 @@ def test_draft_document_section_keys_are_mapped_to_canonical_names():
             "skill_name": "generic",
             "skill_spec": {},
             "current_document": None,
-            "missing_fields": [],
+            "pending_items": [],
             "conversation_history": [{"role": "user", "content": "签到活动"}],
             "similar_cases": [],
         }
@@ -36,7 +36,7 @@ def test_draft_document_section_keys_are_mapped_to_canonical_names():
                     }
                 ],
             },
-            "missing_fields": [],
+            "pending_items": [],
             "confidence": 0.62,
             "notes": [],
         },

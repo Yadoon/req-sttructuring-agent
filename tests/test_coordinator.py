@@ -11,22 +11,9 @@ def _extraction_payload(status="need_more_info"):
         {
             "status": status,
             "document": {
-                "schema_version": "1.0",
-                "metadata": {
-                    "project_id": "demo",
-                    "requirement_id": "REQ-001",
-                    "source_type": "manual",
-                    "source_uri": "",
-                    "language": "zh-CN",
-                    "generated_at": "2026-04-13T00:00:00+08:00",
-                },
-                "source_facts": [],
-                "derived_logic": [],
-                "test_cases": [],
-                "coverage": None,
-                "audit": None,
+                "schema_version": "draft",
             },
-            "missing_fields": [{"path": "time.end", "reason": "Missing required field"}],
+            "pending_items": [{"path": "time.end", "reason": "Missing required field"}],
             "confidence": 0.9,
             "notes": [],
         }
@@ -41,15 +28,7 @@ def test_coordinator_tracks_conversation_state():
     plan = QuestionPlan.model_validate(
         {
             "status": "need_more_info",
-            "missing_fields": [{"path": "time.end", "reason": "Missing required field"}],
-            "questions": [
-                {
-                    "field": "time.end",
-                    "question": "When does it end?",
-                    "reason": "Need end time",
-                    "priority": "high",
-                }
-            ],
+            "pending_items": [{"path": "time.end", "reason": "Missing required field"}],
         }
     )
     coordinator.update_question_plan(plan)
@@ -57,21 +36,15 @@ def test_coordinator_tracks_conversation_state():
     assert coordinator.context.round == 1
     assert coordinator.context.skill_name == "gift_pack"
     assert coordinator.context.stage == "need_more_info"
-    assert coordinator.context.question_plan.questions[0].field == "time.end"
+    assert coordinator.context.question_plan.pending_items[0].path == "time.end"
 
 
-def test_coordinator_dedupes_questions():
+def test_coordinator_tracks_pending_items_only():
     coordinator = ConversationCoordinator()
-    coordinator.remember_questions(["When does it end?"])
-    filtered = coordinator.dedupe_questions(
-        [
-            {"field": "time.end", "question": "When does it end?", "reason": "Need end time", "priority": "high"},
-            {"field": "time.start", "question": "When does it start?", "reason": "Need start time", "priority": "high"},
-        ]
-    )
+    coordinator.context.pending_items = [{"path": "time.end", "reason": "Missing required field"}]
 
-    assert len(filtered) == 1
-    assert filtered[0]["field"] == "time.start"
+    assert len(coordinator.context.pending_items) == 1
+    assert coordinator.context.pending_items[0]["path"] == "time.end"
 
 
 def test_coordinator_sets_stage_and_archive():
@@ -129,26 +102,26 @@ def test_coordinator_builds_turn_context():
     coordinator = ConversationCoordinator()
     coordinator.context.skill_name = "gift_pack"
     coordinator.context.document = _extraction_payload().document
-    coordinator.context.missing_fields = [{"path": "time.end", "reason": "Missing required field"}]
+    coordinator.context.pending_items = [{"path": "time.end", "reason": "Missing required field"}]
 
     ctx = coordinator.build_turn_context("five one gift pack")
 
     assert ctx.skill_name == "gift_pack"
     assert ctx.current_document is not None
-    assert ctx.missing_fields[0].path == "time.end"
+    assert ctx.pending_items[0].path == "time.end"
 
 
 def test_coordinator_builds_question_context():
     coordinator = ConversationCoordinator()
     coordinator.context.skill_name = "gift_pack"
     coordinator.context.document = _extraction_payload().document
-    coordinator.context.missing_fields = [{"path": "time.end", "reason": "Missing required field"}]
+    coordinator.context.pending_items = [{"path": "time.end", "reason": "Missing required field"}]
     coordinator.context.similar_cases = [{"text": "example"}]
 
     ctx = coordinator.build_question_context("five one gift pack")
 
     assert ctx.skill_name == "gift_pack"
-    assert ctx.missing_fields[0].path == "time.end"
+    assert ctx.pending_items[0].path == "time.end"
     assert ctx.conversation_history[0].content == "five one gift pack"
 
 

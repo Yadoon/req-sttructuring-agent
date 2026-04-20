@@ -25,11 +25,12 @@ from structuring.llm_client import LLMClient
 from structuring.protocol import ExtractionResult, PendingItem, QuestionPlan, RequirementDocument, RequirementDraft
 
 
-def load_config(path: str = "D:/Workplace/req-structuring-agent/configs/config.yaml") -> dict:
+def load_config(path: str | None = None) -> dict:
     load_dotenv()
-    if not Path(path).exists():
-        raise FileNotFoundError(f"Config not found: {path}")
-    with open(path, encoding="utf-8") as f:
+    config_path = Path(path) if path is not None else Path(__file__).resolve().parents[2] / "configs" / "config.yaml"
+    if not config_path.exists():
+        raise FileNotFoundError(f"Config not found: {config_path}")
+    with open(config_path, encoding="utf-8") as f:
         text = f.read()
 
     def replace_env(match):
@@ -40,10 +41,7 @@ def load_config(path: str = "D:/Workplace/req-structuring-agent/configs/config.y
 
 
 config = load_config()
-
-skill_manager = SkillManager(
-    disabled_skills=config.get("skill_filter", {}).get("disabled", ["gift_pack", "activity"])
-)
+skill_manager = SkillManager(disabled_skills=config.get("skill_filter", {}).get("disabled", ["gift_pack", "activity"]))
 vs_cfg = config.get("vector_store", {})
 client = create_client(vs_cfg.get("persist_dir", "data/chroma"))
 collection = get_collection(client, vs_cfg.get("collection", "planning_docs"))
@@ -65,14 +63,7 @@ session_store: dict[str, StructuredConversation] = {}
 
 @app.exception_handler(ConfirmationConflictError)
 def handle_confirmation_conflict(_, exc: ConfirmationConflictError):
-    return JSONResponse(
-        status_code=409,
-        content={
-            "code": exc.code,
-            "message": exc.message,
-            "details": exc.details,
-        },
-    )
+    return JSONResponse(status_code=409, content={"code": exc.code, "message": exc.message, "details": exc.details})
 
 
 class AnalyzeRequest(BaseModel):
@@ -88,19 +79,6 @@ class SessionCreateRequest(BaseModel):
 
 class SessionMessageRequest(BaseModel):
     text: str
-
-
-class MissingFieldResponse(BaseModel):
-    """缺失字段响应项。
-
-    path: 缺失字段路径，统一使用结构化协议中的字段名。
-    reason: 缺失原因或建议追问。
-    priority: 缺失项优先级，取值 high / medium / low。
-    """
-
-    path: str
-    reason: str
-    priority: str = "medium"
 
 
 class ErrorResponse(BaseModel):
@@ -119,7 +97,7 @@ class SuccessResponse(BaseModel):
     message: str
     matched_skills: list[str]
     extracted_fields: dict
-    missing_fields: list[MissingFieldResponse]
+    pending_items: list[PendingItem] = Field(default_factory=list)
     similar_cases: list[dict]
     structured_card: dict | None = None
 
@@ -161,22 +139,13 @@ class EmptyActionRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {
-        "status": "ok",
-        "skills": skill_manager.list_skills(),
-        "db_docs": collection.count(),
-    }
+    return {"status": "ok", "skills": skill_manager.list_skills(), "db_docs": collection.count()}
 
 
 @app.post("/analyze", response_model=SuccessResponse)
 def analyze(req: AnalyzeRequest):
     try:
-        if req.extracted_so_far and req.skill_name:
-            result = engine.refine(req.text, req.skill_name, req.extracted_so_far)
-        else:
-            # Legacy compatibility path: keep the old response envelope for /analyze callers.
-            result = engine.process(req.text)
-
+        result = engine.refine(req.text, req.skill_name, req.extracted_so_far) if req.extracted_so_far and req.skill_name else engine.process(req.text)
         if result["status"] == "no_skill_matched":
             return SuccessResponse(
                 legacy=True,
@@ -184,18 +153,9 @@ def analyze(req: AnalyzeRequest):
                 message=result.get("message", "未识别到活动类型，请描述更多细节"),
                 matched_skills=[],
                 extracted_fields={},
-                missing_fields=[],
+                pending_items=[],
                 similar_cases=[],
             )
-
-        missing_list = [
-            MissingFieldResponse(
-                path=f["path"],
-                reason=f["reason"],
-                priority=str(f.get("priority", "medium")),
-            )
-            for f in result.get("missing_fields", [])
-        ]
 
         return SuccessResponse(
             legacy=True,
@@ -203,7 +163,7 @@ def analyze(req: AnalyzeRequest):
             message="已完成结构化" if result["status"] == "complete" else "请补充更多信息",
             matched_skills=result.get("matched_skills", []),
             extracted_fields=result.get("extracted_fields", {}),
-            missing_fields=missing_list,
+            pending_items=result.get("pending_items", []),
             similar_cases=result.get("similar_cases", []),
             structured_card=result.get("structured_card"),
         )
@@ -332,9 +292,7 @@ def _session_response(session_id: str, payload: dict, convo: StructuredConversat
 
 def _conversation_payload(convo: StructuredConversation) -> dict:
     context = getattr(getattr(convo, "_coordinator", None), "context", None)
-    status = getattr(context, "stage", None)
-    if not status:
-        status = convo.state.value if hasattr(convo.state, "value") else str(convo.state)
+    status = getattr(context, "stage", None) or (convo.state.value if hasattr(convo.state, "value") else str(convo.state))
     return {
         "status": status,
         "skill_name": convo._coordinator.context.skill_name,
@@ -355,7 +313,7 @@ def _structured_message(extraction: ExtractionResult | None) -> str | None:
     if extraction is None:
         return None
     if extraction.status.value == "invalid":
-        parts = ["模型输出未解析成有效 JSON，已保留原始响应供排查。"]
+        parts = ["模型输出未能解析为有效 JSON，已保留原始响应供排查。"]
         if extraction.parse_error:
             parts.append(f"解析错误：{extraction.parse_error}")
         return "\n".join(parts)

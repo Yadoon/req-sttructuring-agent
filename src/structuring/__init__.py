@@ -5,6 +5,7 @@ from __future__ import annotations
 from loguru import logger
 
 from structuring.agents import ExtractorAgent
+from structuring.llm_client import LLMJSONTrace
 from structuring.prompt import (
     build_extraction_prompt,
     build_question_plan_prompt,
@@ -14,13 +15,14 @@ from structuring.prompt import (
 from structuring.protocol import (
     ConversationTurn,
     ExtractionResult,
-    MissingField,
+    PendingItem,
+    PendingItemStatus,
     PromptContext,
     QuestionPlan,
     RequirementDocument,
+    RequirementDraft,
     ValidationResult,
 )
-from structuring.llm_client import LLMJSONTrace
 
 
 class StructuringEngine:
@@ -33,13 +35,12 @@ class StructuringEngine:
         self._max_rounds = cfg.get("max_rounds", 5)
 
     def process(self, user_input: str) -> dict:
-        """Legacy compatibility entry point for older callers."""
         document, skill_name, extracted = self.process_structured(user_input)
-        status = "invalid" if extracted.status == "invalid" else ("complete" if not extracted.missing_fields else "need_more_info")
+        status = "invalid" if extracted.status == "invalid" else ("complete" if not extracted.pending_items else "need_more_info")
         return {
             "matched_skills": [skill_name],
             "extracted_fields": extracted.raw_fields,
-            "missing_fields": [self._to_legacy_missing(field) for field in extracted.missing_fields],
+            "pending_items": [item.model_dump() for item in extracted.pending_items],
             "similar_cases": [],
             "structured_card": document.model_dump() if status == "complete" else None,
             "status": status,
@@ -55,24 +56,19 @@ class StructuringEngine:
 
         skill_name = skill["skill"]
         logger.info(f"Matched skill: {skill_name}")
-
         similar = self._retriever.search(user_input, activity_type=skill_name)
         context = self._build_context(skill_name, skill, user_input, similar)
-
         extracted, _ = self._extract_requirement(context)
         return extracted.document, skill_name, extracted
 
     def refine(self, user_input: str, skill_name: str, extracted_so_far: dict) -> dict:
-        extracted, merged, missing_after = self._refine_structured_legacy(user_input, skill_name, extracted_so_far)
-        status = "complete" if not missing_after else "need_more_info"
-        logger.info(
-            f"refine merged={len(merged)} missing={len(missing_after)}"
-        )
-
+        extracted, merged, pending_after = self._refine_structured_legacy(user_input, skill_name, extracted_so_far)
+        status = "complete" if not pending_after else "need_more_info"
+        logger.info(f"refine merged={len(merged)} pending={len(pending_after)}")
         return {
             "matched_skills": [skill_name],
             "extracted_fields": merged,
-            "missing_fields": [self._to_legacy_missing(field) for field in missing_after],
+            "pending_items": [item.model_dump() for item in pending_after],
             "similar_cases": [],
             "structured_card": extracted.document.model_dump() if status == "complete" else None,
             "status": status,
@@ -83,14 +79,14 @@ class StructuringEngine:
         user_input: str,
         skill_name: str,
         extracted_so_far: dict,
-    ) -> tuple[ExtractionResult, dict, list[MissingField]]:
+    ) -> tuple[ExtractionResult, dict, list[PendingItem]]:
         skill = self._skills.get(skill_name)
         if not skill:
             raise ValueError(f"Skill '{skill_name}' not found")
 
-        missing = self._skills.get_missing_fields(skill_name, extracted_so_far)
-        context = self._build_context(skill_name, skill, user_input, [], missing)
-        messages = build_refine_prompt(user_input, skill, extracted_so_far, missing)
+        pending = [self._to_pending_item(field) for field in self._skills.get_pending_items(skill_name, extracted_so_far)]
+        context = self._build_context(skill_name, skill, user_input, [], pending)
+        messages = build_refine_prompt(user_input, skill, extracted_so_far, [item.model_dump() for item in pending])
         trace = self._extract_json_trace(messages)
         new_fields = trace.parsed
         merged = {**extracted_so_far}
@@ -110,8 +106,8 @@ class StructuringEngine:
                     "parse_error": trace.parse_error,
                 }
             )
-        missing_after = self._missing_fields_from_flat(skill_name, merged)
-        return extracted, merged, missing_after
+        pending_after = self._pending_items_from_flat(skill_name, merged)
+        return extracted, merged, pending_after
 
     def refine_structured(self, user_input: str, skill_name: str, extracted_so_far: dict) -> ExtractionResult:
         if isinstance(extracted_so_far, ExtractionResult):
@@ -120,7 +116,7 @@ class StructuringEngine:
                 skill_name=skill_name,
                 skill_spec=skill,
                 current_document=extracted_so_far.document,
-                missing_fields=extracted_so_far.missing_fields,
+                pending_items=extracted_so_far.pending_items,
                 conversation_history=[ConversationTurn(role="user", content=user_input)],
                 similar_cases=[],
             )
@@ -138,14 +134,13 @@ class StructuringEngine:
         skill: dict,
         user_input: str,
         similar_cases: list[dict],
-        missing_fields: list[dict] | None = None,
+        pending_items: list[PendingItem] | None = None,
     ) -> PromptContext:
-        missing = [self._to_missing_field(field) for field in (missing_fields or [])]
         return PromptContext(
             skill_name=skill_name,
             skill_spec=skill,
             current_document=None,
-            missing_fields=missing,
+            pending_items=list(pending_items or []),
             conversation_history=[ConversationTurn(role="user", content=user_input)],
             similar_cases=similar_cases,
         )
@@ -169,8 +164,7 @@ class StructuringEngine:
             parse_error=trace.parse_error,
         )
         result = ExtractionResult.model_validate(normalized)
-        raw_fields = normalized.get("raw_fields", {})
-        return result, raw_fields
+        return result, normalized.get("raw_fields", {})
 
     def _normalize_extraction_payload(
         self,
@@ -185,9 +179,10 @@ class StructuringEngine:
         status = payload.get("status", "need_more_info")
         raw_fields = payload.get("extracted_fields")
         if raw_fields is None:
-            raw_fields = {k: v for k, v in payload.items() if k not in {"status", "missing_fields", "confidence", "notes"}}
+            raw_fields = {k: v for k, v in payload.items() if k not in {"status", "pending_items", "confidence", "notes"}}
         if not isinstance(raw_fields, dict):
             raw_fields = {}
+
         document = payload.get("document")
         if document is None:
             document = self._build_document_from_flat(context)
@@ -199,21 +194,32 @@ class StructuringEngine:
             payload["notes"] = notes
         elif status != "complete":
             document = self._normalize_draft_document(document)
-        missing_fields = payload.get("missing_fields", [])
-        if not isinstance(missing_fields, list):
-            missing_fields = []
-        if parse_error or missing_required:
-            status = "invalid"
-            missing_fields = missing_fields or ["model_output_unstructured"]
+
+        pending_items = payload.get("pending_items", [])
+        if not isinstance(pending_items, list):
+            pending_items = []
         notes = [str(note) for note in payload.get("notes", [])]
         if parse_error:
+            status = "invalid"
+            if not pending_items:
+                pending_items = [
+                    {
+                        "path": "model_output_unstructured",
+                        "status": "blocked",
+                        "reason": "model output unstructured",
+                        "priority": "high",
+                        "source": "extraction",
+                        "blocking_by": [],
+                    }
+                ]
             notes.append(f"LLM parse error: {parse_error}")
         if missing_required:
             notes.append("LLM tool output incomplete: missing required fields " + ", ".join(missing_required))
+
         return {
             "status": status,
             "document": document,
-            "missing_fields": [self._to_missing_field(field).model_dump() for field in missing_fields],
+            "pending_items": [self._to_pending_item(field).model_dump() for field in pending_items],
             "confidence": payload.get("confidence", 0.8),
             "notes": notes,
             "raw_fields": raw_fields,
@@ -269,36 +275,29 @@ class StructuringEngine:
 
         normalized = {}
         for key, value in payload.items():
-            if key == "\u72b6\u6001":
+            if key == "status":
                 mapped = "status"
-            elif key == "\u6587\u6863":
+            elif key == "document":
                 mapped = "document"
-            elif key == "\u7f3a\u5931\u5b57\u6bb5" or key in {"MissingFields", "Missing Fields"}:
-                mapped = "missing_fields"
-            elif key == "\u7f6e\u4fe1\u5ea6":
+            elif key in {"PendingItems", "pending_items"}:
+                mapped = "pending_items"
+            elif key == "confidence":
                 mapped = "confidence"
-            elif key == "\u5907\u6ce8":
+            elif key == "notes":
                 mapped = "notes"
-            elif key in {"\u539f\u59cb\u5b57\u6bb5", "\u62bd\u53d6\u5b57\u6bb5"}:
+            elif key in {"raw_fields", "extracted_fields"}:
                 mapped = "extracted_fields"
-            elif key in {"\u95ee\u9898", "\u95ee\u9898\u8ba1\u5212", "\u95ee\u9898\u9879"}:
-                mapped = "questions"
             elif key in {"suggested_question", "suggestedQuestions"}:
                 mapped = "suggested_question"
             else:
                 mapped = key
 
-            if mapped == "questions" and "questions" not in normalized:
-                normalized["questions"] = value
-                continue
             normalized[mapped] = value
 
         if isinstance(normalized.get("document"), dict):
             normalized["document"] = self._normalize_document_keys(normalized["document"])
-        if isinstance(normalized.get("missing_fields"), list):
-            normalized["missing_fields"] = [self._normalize_missing_item(item) for item in normalized["missing_fields"]]
-        if isinstance(normalized.get("questions"), list):
-            normalized["questions"] = [self._normalize_question_item(item) for item in normalized["questions"]]
+        if isinstance(normalized.get("pending_items"), list):
+            normalized["pending_items"] = [self._normalize_pending_item(item) for item in normalized["pending_items"]]
         return normalized
 
     def _normalize_document_keys(self, document: dict) -> dict:
@@ -350,37 +349,21 @@ class StructuringEngine:
     def _normalize_source_fact_item(self, item):
         if not isinstance(item, dict):
             return item
-        key_map = {
-            "id": "fact_id",
-            "factId": "fact_id",
-            "content": "text",
-            "fact": "text",
-            "type": "fact_type",
-        }
+        key_map = {"id": "fact_id", "factId": "fact_id", "content": "text", "fact": "text", "type": "fact_type"}
         normalized = {key_map.get(k, k): v for k, v in item.items()}
         return normalized
 
     def _normalize_derived_logic_item(self, item):
         if not isinstance(item, dict):
             return item
-        key_map = {
-            "id": "logic_id",
-            "logicId": "logic_id",
-            "description": "name",
-            "logic": "name",
-            "type": "logic_type",
-        }
+        key_map = {"id": "logic_id", "logicId": "logic_id", "description": "name", "logic": "name", "type": "logic_type"}
         normalized = {key_map.get(k, k): v for k, v in item.items()}
         return normalized
 
     def _normalize_test_case_item(self, item):
         if not isinstance(item, dict):
             return item
-        key_map = {
-            "id": "case_id",
-            "caseId": "case_id",
-            "scenario": "title",
-        }
+        key_map = {"id": "case_id", "caseId": "case_id", "scenario": "title"}
         normalized = {key_map.get(k, k): v for k, v in item.items()}
         group = normalized.pop("group", None)
         if group:
@@ -391,40 +374,51 @@ class StructuringEngine:
                 normalized["tags"] = [group]
         return normalized
 
-    def _normalize_missing_item(self, item):
+    def _normalize_pending_item(self, item):
         if isinstance(item, dict):
-            key_map = {"路径": "path", "原因": "reason", "优先级": "priority", "名称": "name", "询问": "ask", "陷阱": "pitfall"}
-            return {key_map.get(k, k): v for k, v in item.items()}
+            normalized = {
+                {
+                    "path": "path",
+                    "路径": "path",
+                    "reason": "reason",
+                    "原因": "reason",
+                    "priority": "priority",
+                    "status": "status",
+                    "source": "source",
+                    "blocking_by": "blocking_by",
+                    "field": "field",
+                    "name": "name",
+                    "ask": "ask",
+                    "suggested_question": "suggested_question",
+                    "pitfall": "pitfall",
+                    "required": "required",
+                }.get(key, key): value
+                for key, value in item.items()
+            }
+            if "path" not in normalized:
+                normalized["path"] = normalized.get("field") or normalized.get("name") or "unknown"
+            normalized.setdefault("status", "missing")
+            if "reason" not in normalized:
+                normalized["reason"] = (
+                    normalized.get("ask")
+                    or normalized.get("suggested_question")
+                    or normalized.get("pitfall")
+                    or "Missing required field"
+                )
+            if "priority" not in normalized:
+                normalized["priority"] = "high" if normalized.get("required", False) else "medium"
+            normalized.setdefault("source", "extraction")
+            normalized.setdefault("blocking_by", [])
+            return normalized
         return item
 
-    def _normalize_question_item(self, item):
-        if isinstance(item, dict):
-            key_map = {"字段": "field", "问题": "question", "原因": "reason", "优先级": "priority"}
-            return {key_map.get(k, k): v for k, v in item.items()}
-        return item
 
     def _missing_extraction_keys(self, payload: dict) -> list[str]:
-        required = ["status", "document", "missing_fields", "confidence"]
+        required = ["status", "document", "pending_items", "confidence"]
         return [key for key in required if key not in payload]
 
     def _build_document_from_flat(self, context: PromptContext) -> dict:
-        metadata = {
-            "project_id": context.skill_spec.get("skill", context.skill_name),
-            "requirement_id": "REQ-UNKNOWN",
-            "source_type": "manual",
-            "source_uri": "",
-            "language": "zh-CN",
-            "generated_at": "2026-04-13T00:00:00+08:00",
-        }
-        return {
-            "schema_version": "1.0",
-            "metadata": metadata,
-            "source_facts": [],
-            "derived_logic": [],
-            "test_cases": [],
-            "coverage": None,
-            "audit": None,
-        }
+        return RequirementDraft().model_dump()
 
     def _extract_json_trace(self, messages: list[dict]) -> LLMJSONTrace:
         if hasattr(self._ai, "extract_json_with_trace"):
@@ -437,60 +431,71 @@ class StructuringEngine:
     def _extract_structured_trace(self, messages: list[dict]) -> LLMJSONTrace:
         return self._extract_json_trace(messages)
 
-    def _missing_fields_from_flat(self, skill_name: str, extracted: dict) -> list[MissingField]:
-        missing = self._skills.get_missing_fields(skill_name, extracted)
-        return [self._to_missing_field(field) for field in missing]
+    def _pending_items_from_flat(self, skill_name: str, extracted: dict) -> list[PendingItem]:
+        pending_items = self._skills.get_pending_items(skill_name, extracted)
+        return [self._to_pending_item(field) for field in pending_items]
 
-    def _to_missing_field(self, field: dict | MissingField) -> MissingField:
-        if isinstance(field, MissingField):
+    def _to_missing_field(self, field) -> dict:
+        item = self._to_pending_item(field)
+        return {
+            "path": item.path,
+            "reason": item.reason,
+            "priority": item.priority.value,
+        }
+
+    def _to_pending_item(self, field: dict | PendingItem | str) -> PendingItem:
+        if isinstance(field, PendingItem):
             return field
         if isinstance(field, str):
-            return MissingField.model_validate(
+            return PendingItem.model_validate(
                 {
                     "path": field,
+                    "status": "missing",
                     "reason": "Missing required field",
                     "priority": "medium",
+                    "source": "extraction",
+                    "blocking_by": [],
                 }
             )
         if "path" in field and "reason" in field:
-            return MissingField.model_validate(field)
+            payload = dict(field)
+            payload.setdefault("status", "missing")
+            payload.setdefault("source", "extraction")
+            payload.setdefault("blocking_by", [])
+            return PendingItem.model_validate(payload)
         if "field" in field and ("reason" in field or "suggested_question" in field or "ask" in field):
-            return MissingField.model_validate(
+            return PendingItem.model_validate(
                 {
                     "path": field["field"],
+                    "status": field.get("status", "missing"),
                     "reason": field.get("reason") or field.get("suggested_question") or field.get("ask") or "Missing required field",
                     "priority": field.get("priority", "medium"),
+                    "source": field.get("source", "extraction"),
+                    "blocking_by": field.get("blocking_by", []),
                 }
             )
-        return MissingField.model_validate(
+        return PendingItem.model_validate(
             {
-                "path": field.get("path") or field.get("field") or field.get("name") or "unknown",
+                "path": field.get("path") or field.get("路径") or field.get("field") or field.get("name") or "unknown",
+                "status": field.get("status", "missing"),
                 "reason": field.get("reason")
+                or field.get("原因")
                 or field.get("ask")
                 or field.get("suggested_question")
                 or field.get("pitfall")
                 or "Missing required field",
                 "priority": "high" if field.get("required", False) else "medium",
+                "source": field.get("source", "extraction"),
+                "blocking_by": field.get("blocking_by", []),
             }
         )
-
-    def _to_legacy_missing(self, field: dict | MissingField) -> dict:
-        if isinstance(field, MissingField):
-            return {
-                "name": field.path,
-                "required": field.priority == "high",
-                "type": "string",
-                "ask": field.reason,
-                "pitfall": None,
-            }
-        return field
 
     def _match_by_llm(self, user_input: str) -> list[dict]:
         if not hasattr(self._ai, "chat"):
             return []
         skill_aliases = {name: skill.get("aliases", [name]) for name, skill in self._skills._skills.items()}
         prompt = (
-            "请从下面的 skill 列表中选择最匹配的一个，若都不匹配则返回 null。\n"
+            "请选择最匹配的 skill，若都不匹配则返回 null。\n"
             + "\n".join(f"- {name}: aliases={aliases}" for name, aliases in skill_aliases.items())
             + f"\n\n用户输入:\n{user_input}\n\n只返回 skill 名或 null。"
         )
@@ -499,39 +504,6 @@ class StructuringEngine:
             return []
         matched = self._skills.get(response.replace('"', "").replace("'", ""))
         return [matched] if matched else []
-
-    def _normalize_missing_item(self, item):  # type: ignore[override]
-        if isinstance(item, dict):
-            normalized = {
-                {
-                    "路径": "path",
-                    "原因": "reason",
-                    "优先级": "priority",
-                    "path": "path",
-                    "reason": "reason",
-                    "priority": "priority",
-                    "field": "field",
-                    "name": "name",
-                    "ask": "ask",
-                    "suggested_question": "suggested_question",
-                    "pitfall": "pitfall",
-                    "required": "required",
-                }.get(key, key): value
-                for key, value in item.items()
-            }
-            if "path" not in normalized:
-                normalized["path"] = normalized.get("field") or normalized.get("name") or "unknown"
-            if "reason" not in normalized:
-                normalized["reason"] = (
-                    normalized.get("ask")
-                    or normalized.get("suggested_question")
-                    or normalized.get("pitfall")
-                    or "Missing required field"
-                )
-            if "priority" not in normalized:
-                normalized["priority"] = "high" if normalized.get("required", False) else "medium"
-            return normalized
-        return item
 
 
 __all__ = ["StructuringEngine"]

@@ -3,6 +3,16 @@ from structuring.llm_client import LLMJSONTrace
 
 
 class DummySkillManager:
+    def best_match(self, user_input):
+        return {
+            "skill": "gift_pack",
+            "aliases": ["gift_pack"],
+            "fields": [],
+            "question_order": [],
+            "required_groups": [],
+            "field_strategy": {},
+        }
+
     def match(self, user_input):
         return [
             {
@@ -25,7 +35,7 @@ class DummySkillManager:
             "field_strategy": {},
         }
 
-    def get_missing_fields(self, skill_name, extracted):
+    def get_pending_items(self, skill_name, extracted):
         return []
 
 
@@ -67,7 +77,7 @@ class ToolAIClient:
                     "coverage": None,
                     "audit": None,
                 },
-                "missing_fields": [],
+                "pending_items": [],
                 "confidence": 0.95,
                 "notes": [],
             },

@@ -5,10 +5,10 @@ def test_legacy_success_response_has_explicit_flag():
     payload = {
         "legacy": True,
         "status": "need_more_info",
-        "message": "请补充更多信息",
-        "matched_skills": ["签到"],
+        "message": "please provide more info",
+        "matched_skills": ["signup"],
         "extracted_fields": {},
-        "missing_fields": [],
+        "pending_items": [],
         "similar_cases": [],
     }
 

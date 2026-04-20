@@ -10,7 +10,7 @@ def test_complete_payload_with_draft_test_cases_is_downgraded():
             "skill_name": "generic",
             "skill_spec": {},
             "current_document": None,
-            "missing_fields": [],
+            "pending_items": [],
             "conversation_history": [{"role": "user", "content": "签到活动"}],
             "similar_cases": [],
         }
@@ -41,7 +41,7 @@ def test_complete_payload_with_draft_test_cases_is_downgraded():
                     }
                 ],
             },
-            "missing_fields": [],
+            "pending_items": [],
             "confidence": 0.62,
             "notes": [],
         },

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from structuring.prompt import build_extraction_prompt, build_question_plan_prompt
 from structuring.protocol import ExtractionResult, PromptContext, QuestionPlan
 
@@ -50,14 +48,15 @@ class InstructorStructuredClient:
         latest_user = self._latest_user_input(context)
         history_excerpt = self._compact_history(context)
         system = (
-            "你是结构化需求抽取器。只返回与当前需求直接相关的信息。"
-            "如果不确定，不要补全细节。"
-            "必须输出符合 schema 的完整结果。"
+            "You are a structured requirement extractor.\n"
+            "Only return information directly relevant to the current requirement.\n"
+            "Do not fill in missing details.\n"
+            "You must output a complete result that conforms to the schema.\n"
         )
         user = (
             f"skill: {context.skill_name}\n"
             f"current_document: {context.current_document.model_dump() if context.current_document else None}\n"
-            f"missing_fields: {[m.model_dump() for m in context.missing_fields]}\n"
+            f"pending_items: {[m.model_dump() for m in context.pending_items]}\n"
             f"recent_history: {history_excerpt}\n"
             f"current_input: {latest_user}"
         )
@@ -66,13 +65,14 @@ class InstructorStructuredClient:
     def _compact_question_messages(self, context: PromptContext) -> list[dict]:
         latest_user = self._latest_user_input(context)
         system = (
-            "你是结构化追问规划器。只生成 1 到 3 个最关键追问。"
-            "不要重复已问过的问题。"
+            "You are a structured pending-items planner.\n"
+            "Return the current pending items only.\n"
+            "Do not invent new fields or free-form question text.\n"
         )
         user = (
             f"skill: {context.skill_name}\n"
             f"current_document: {context.current_document.model_dump() if context.current_document else None}\n"
-            f"missing_fields: {[m.model_dump() for m in context.missing_fields]}\n"
+            f"pending_items: {[m.model_dump() for m in context.pending_items]}\n"
             f"current_input: {latest_user}"
         )
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]

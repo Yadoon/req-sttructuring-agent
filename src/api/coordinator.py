@@ -21,9 +21,7 @@ class SharedContext:
     document: RequirementDraft | RequirementDocument | None = None
     extraction: ExtractionResult | None = None
     pending_items: list[PendingItem] = field(default_factory=list)
-    missing_fields: list[dict] = field(default_factory=list)
     question_plan: QuestionPlan | None = None
-    asked_questions: list[str] = field(default_factory=list)
     conversation_history: list[dict] = field(default_factory=list)
     archive_state: str = "open"
     round: int = 0
@@ -51,52 +49,32 @@ class ConversationCoordinator:
         self.context.document = document
         self.context.extraction = extraction
         self.set_stage(extraction.status.value)
-        pending = [
+        self.context.pending_items = [
             PendingItem(
-                path=self._canonicalize_pending_path(field.path),
-                status=PendingItemStatus.missing,
-                reason=field.reason,
-                priority=field.priority,
-                source="extraction",
-                blocking_by=[],
+                path=self._canonicalize_pending_path(item.path),
+                status=item.status,
+                reason=item.reason,
+                priority=item.priority,
+                source=item.source,
+                blocking_by=item.blocking_by,
             )
-            for field in extraction.missing_fields
+            for item in extraction.pending_items
         ]
-        self.context.pending_items = pending
-        self.context.missing_fields = [self._to_missing_field(item) for item in pending]
 
     def update_question_plan(self, plan: QuestionPlan | None) -> None:
         self.context.question_plan = plan
         if plan is not None:
-            pending = [
+            self.context.pending_items = [
                 PendingItem(
-                    path=self._canonicalize_pending_path(field.path),
-                    status=PendingItemStatus.missing,
-                    reason=field.reason,
-                    priority=field.priority,
-                    source="question_plan",
-                    blocking_by=[],
+                    path=self._canonicalize_pending_path(item.path),
+                    status=item.status,
+                    reason=item.reason,
+                    priority=item.priority,
+                    source=item.source,
+                    blocking_by=item.blocking_by,
                 )
-                for field in plan.missing_fields
+                for item in plan.pending_items
             ]
-            self.context.pending_items = pending
-            self.context.missing_fields = [self._to_missing_field(item) for item in pending]
-
-    def remember_questions(self, questions: list[str]) -> None:
-        for question in questions:
-            if question not in self.context.asked_questions:
-                self.context.asked_questions.append(question)
-
-    def dedupe_questions(self, questions: list[dict]) -> list[dict]:
-        deduped = []
-        seen = set(self.context.asked_questions)
-        for question in questions:
-            text = question.get("question", "")
-            if not text or text in seen:
-                continue
-            seen.add(text)
-            deduped.append(question)
-        return deduped
 
     def archive(self) -> None:
         self.context.archive_state = "archived"
@@ -113,10 +91,8 @@ class ConversationCoordinator:
                 for item in details
             ]
             self._apply_blocked_details(canonical_details, source="confirm_requirement")
-            raise ConfirmationConflictError(
-                "document is not confirmable yet",
-                details=canonical_details,
-            )
+            raise ConfirmationConflictError("document is not confirmable yet", details=canonical_details)
+
         self.context.archive_state = "requirement_confirmed"
         self.set_stage("confirm_requirement")
         self.context.pending_items = [
@@ -130,7 +106,6 @@ class ConversationCoordinator:
             )
             for item in self.context.pending_items
         ]
-        self.context.missing_fields = [self._to_missing_field(item) for item in self.context.pending_items]
 
     def reopen_requirement(self) -> None:
         self.context.archive_state = "open"
@@ -147,10 +122,8 @@ class ConversationCoordinator:
         except ValidationError as e:
             details = format_validation_error_details(e.errors(), self._canonicalize_pending_path)
             self._apply_blocked_details(details, source="confirm_test")
-            raise ConfirmationConflictError(
-                "document is not confirmable yet",
-                details=details,
-            ) from e
+            raise ConfirmationConflictError("document is not confirmable yet", details=details) from e
+
         self.context.archive_state = "test_confirmed"
         self.set_stage("confirm_test")
         self.context.pending_items = [
@@ -164,7 +137,6 @@ class ConversationCoordinator:
             )
             for item in self.context.pending_items
         ]
-        self.context.missing_fields = [self._to_missing_field(item) for item in self.context.pending_items]
 
     def reopen_test(self) -> None:
         self.context.archive_state = "open"
@@ -188,10 +160,7 @@ class ConversationCoordinator:
             skill_name=skill,
             skill_spec={},
             current_document=self.context.document,
-            missing_fields=[
-                self._to_missing_field(field)
-                for field in self.context.pending_items or self.context.missing_fields
-            ],
+            pending_items=list(self.context.pending_items),
             conversation_history=[ConversationTurn(role="user", content=user_input)],
             similar_cases=self.context.similar_cases,
         )
@@ -216,27 +185,14 @@ class ConversationCoordinator:
             skill_name=self.context.skill_name or "unknown",
             skill_spec={},
             current_document=self.context.document,
-            missing_fields=[
-                self._to_missing_field(field)
-                for field in self.context.pending_items or self.context.missing_fields
-            ],
+            pending_items=list(self.context.pending_items),
             conversation_history=[ConversationTurn(role="user", content=user_input)],
             similar_cases=self.context.similar_cases,
         )
 
-    def _to_missing_field(self, item) -> dict:
-        if hasattr(item, "model_dump"):
-            item = item.model_dump()
-        return {
-            "path": item.get("path", "unknown"),
-            "reason": item.get("reason", "Missing required field"),
-            "priority": item.get("priority", "medium"),
-        }
-
     def _canonicalize_pending_path(self, path: str) -> str:
         if not path:
             return path
-
         canonical = str(path)
         replacements = [
             ("SourceFacts[", "source_facts["),
@@ -249,20 +205,14 @@ class ConversationCoordinator:
         ]
         for source, target in replacements:
             canonical = canonical.replace(source, target)
-
-        canonical = canonical.replace("source_facts[", "source_facts[")
-        canonical = canonical.replace("derived_logic[", "derived_logic[")
-        canonical = canonical.replace("test_cases[", "test_cases[")
-
         if canonical.startswith("derived_logic["):
             canonical = canonical.replace(".fact_id", ".logic_id")
         elif canonical.startswith("test_cases["):
             canonical = canonical.replace(".fact_id", ".case_id")
-
         return canonical
 
     def _apply_blocked_details(self, details: list[dict], *, source: str) -> None:
-        pending = [
+        self.context.pending_items = [
             PendingItem(
                 path=item.get("path", "unknown"),
                 status=PendingItemStatus.blocked,
@@ -273,8 +223,6 @@ class ConversationCoordinator:
             )
             for item in details
         ]
-        self.context.pending_items = pending
-        self.context.missing_fields = [self._to_missing_field(item) for item in pending]
 
 
 def format_validation_error_details(
@@ -284,12 +232,7 @@ def format_validation_error_details(
     details = []
     for err in errors:
         raw_path = _loc_to_path(err.get("loc", ()))
-        details.append(
-            {
-                "path": canonicalize_path(raw_path),
-                "message": err["msg"],
-            }
-        )
+        details.append({"path": canonicalize_path(raw_path), "message": err["msg"]})
     return details
 
 

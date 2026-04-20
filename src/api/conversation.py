@@ -1,4 +1,4 @@
-﻿"""多轮对话状态机 — 管理策划需求采集的对话流程"""
+"""Multi-round conversation state machine for collecting planning requirements."""
 
 from enum import Enum
 
@@ -6,7 +6,8 @@ from loguru import logger
 
 
 class ConversationState(Enum):
-    """对话状态"""
+    """Conversation state."""
+
     START = "start"
     SKILL_MATCHED = "skill_matched"
     EXTRACTING = "extracting"
@@ -16,9 +17,9 @@ class ConversationState(Enum):
 
 class Conversation:
     """
-    多轮对话管理器。
+    Multi-round conversation manager.
 
-    流程: START → SKILL_MATCHED → EXTRACTING → NEED_MORE_INFO ⟷ EXTRACTING → COMPLETE
+    Flow: START -> SKILL_MATCHED -> EXTRACTING -> NEED_MORE_INFO <-> EXTRACTING -> COMPLETE
     """
 
     def __init__(self, engine, max_rounds: int = 5):
@@ -27,7 +28,7 @@ class Conversation:
         self._state = ConversationState.START
         self._skill_name: str | None = None
         self._extracted: dict = {}
-        self._missing: list[dict] = []
+        self._pending_items: list[dict] = []
         self._similar_cases: list[dict] = []
         self._round = 0
         self._history: list[dict] = []
@@ -45,8 +46,8 @@ class Conversation:
         return self._extracted
 
     @property
-    def missing_fields(self) -> list[dict]:
-        return self._missing
+    def pending_items(self) -> list[dict]:
+        return self._pending_items
 
     @property
     def similar_cases(self) -> list[dict]:
@@ -54,64 +55,63 @@ class Conversation:
 
     def handle_input(self, user_input: str) -> dict:
         """
-        处理用户输入，返回本轮结果。
+        Process user input and return the current round result.
 
         Returns:
             {
                 "state": ConversationState,
-                "message": str,           # 给用户的提示/反问
+                "message": str,  # User-facing prompt or follow-up question
                 "extracted_fields": dict,
-                "missing_fields": list,
+                "pending_items": list,
                 "similar_cases": list,
                 "structured_card": dict | None,
             }
         """
         self._round += 1
         self._history.append({"role": "user", "content": user_input})
-        logger.info(f"第 {self._round} 轮对话, 当前状态: {self._state.value}")
+        logger.info(f"Conversation round {self._round}, current state: {self._state.value}")
 
         if self._state in (ConversationState.START, ConversationState.SKILL_MATCHED):
             return self._handle_first_input(user_input)
-        elif self._state in (ConversationState.EXTRACTING, ConversationState.NEED_MORE_INFO):
+        if self._state in (ConversationState.EXTRACTING, ConversationState.NEED_MORE_INFO):
             return self._handle_refine(user_input)
-        else:
-            return self._build_response("对话已完成", ConversationState.COMPLETE)
+        return self._build_response("Conversation already completed.", ConversationState.COMPLETE)
 
     def _handle_first_input(self, user_input: str) -> dict:
-        """首轮输入: 匹配 skill + 提取字段"""
+        """First input: match skill and extract pending items."""
         # Legacy conversation flow keeps the old engine envelope for compatibility.
         result = self._engine.process(user_input)
 
         if result["status"] == "no_skill_matched":
             self._state = ConversationState.START
             return self._build_response(
-                result.get("message", "未识别到活动类型，请描述更多细节"),
+                result.get("message", "No matching activity type was detected. Please provide more details."),
                 ConversationState.START,
             )
 
         self._skill_name = result["matched_skills"][0]
         self._extracted = result["extracted_fields"]
-        self._missing = result["missing_fields"]
+        self._pending_items = result.get("pending_items", [])
         self._similar_cases = result.get("similar_cases", [])
 
         if result["status"] == "complete":
             self._state = ConversationState.COMPLETE
             return self._build_response(
-                "所有必填字段已提取完成！",
+                "All required fields have been extracted.",
                 ConversationState.COMPLETE,
                 structured_card=result["structured_card"],
             )
 
         self._state = ConversationState.NEED_MORE_INFO
-        message = format_followup_questions(self._missing)
+        message = format_pending_items_message(self._pending_items)
         return self._build_response(message, ConversationState.NEED_MORE_INFO)
 
     def _handle_refine(self, user_input: str) -> dict:
-        """后续轮: 补充信息"""
+        """Later rounds: provide additional information."""
         if self._round > self._max_rounds:
             self._state = ConversationState.COMPLETE
             return self._build_response(
-                f"已达到最大对话轮数 ({self._max_rounds})，以当前信息生成需求卡片。",
+                f"Maximum conversation rounds reached ({self._max_rounds}). Generating the requirement card from current information.",
                 ConversationState.COMPLETE,
                 structured_card=self._extracted,
             )
@@ -120,18 +120,18 @@ class Conversation:
         result = self._engine.refine(user_input, self._skill_name, self._extracted)
 
         self._extracted = result["extracted_fields"]
-        self._missing = result["missing_fields"]
+        self._pending_items = result.get("pending_items", [])
 
         if result["status"] == "complete":
             self._state = ConversationState.COMPLETE
             return self._build_response(
-                "所有必填字段已提取完成！",
+                "All required fields have been extracted.",
                 ConversationState.COMPLETE,
                 structured_card=result["structured_card"],
             )
 
         self._state = ConversationState.NEED_MORE_INFO
-        message = format_followup_questions(self._missing)
+        message = format_pending_items_message(self._pending_items)
         return self._build_response(message, ConversationState.NEED_MORE_INFO)
 
     def _build_response(
@@ -145,21 +145,19 @@ class Conversation:
             "state": state,
             "message": message,
             "extracted_fields": self._extracted,
-            "missing_fields": self._missing,
+            "pending_items": self._pending_items,
             "similar_cases": self._similar_cases,
             "structured_card": structured_card,
         }
 
 
-def format_followup_questions(missing_fields: list[dict]) -> str:
-    """
-    将缺失字段列表转为人类可读的反问文案。
-    """
-    if not missing_fields:
-        return "所有信息已收集完毕。"
+def format_pending_items_message(pending_items: list[dict]) -> str:
+    """Convert pending items into a human-readable follow-up message."""
+    if not pending_items:
+        return "All information has been collected. 完毕"
 
-    lines = ["还需要以下信息：\n"]
-    for i, field in enumerate(missing_fields, 1):
+    lines = ["The following pending items still need to be resolved:\n"]
+    for i, field in enumerate(pending_items, 1):
         path = field.get("path") or field.get("field") or field.get("name") or f"unknown_{i}"
         reason = (
             field.get("reason")
@@ -169,5 +167,5 @@ def format_followup_questions(missing_fields: list[dict]) -> str:
             or "Missing required field"
         )
         lines.append(f"  {i}. {path} - {reason}")
-    lines.append("\n请补充上述信息（可以一次回答多项）。")
+    lines.append("\nPlease provide the missing information above. You may answer multiple items at once.")
     return "\n".join(lines)

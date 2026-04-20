@@ -1,19 +1,21 @@
-"""Prompt builders for the structured requirement workflow."""
+﻿"""Prompt builders for the structured requirement workflow."""
 
 from __future__ import annotations
 
 import json
 
-from structuring.protocol import ExtractionResult, PromptContext, QuestionPlan, WorkflowStatus
 from pydantic import BaseModel, ConfigDict, Field
+
+from structuring.protocol import PromptContext, QuestionPlan, WorkflowStatus
+from structuring.schema import AtomicActionPlanDraft, RequirementDraft
 
 
 class ExtractionToolResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: WorkflowStatus
-    document: dict
-    missing_fields: list[dict] = Field(default_factory=list)
+    document: RequirementDraft
+    pending_items: list[dict] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     notes: list[str] = Field(default_factory=list)
 
@@ -28,7 +30,7 @@ def build_extraction_prompt(
             skill_name=(skill or {}).get("skill", "unknown"),
             skill_spec=skill or {},
             current_document=None,
-            missing_fields=[],
+            pending_items=[],
             conversation_history=[{"role": "user", "content": context}],
             similar_cases=similar_cases or [],
         )
@@ -47,8 +49,8 @@ def build_question_plan_prompt(context: PromptContext) -> list[dict]:
 
 def build_validation_prompt(context: PromptContext, candidate_json: dict) -> list[dict]:
     user = (
-        "请校验以下候选结果是否符合 schema 和当前 skill 约束。\n\n"
-        f"候选结果:\n```json\n{json.dumps(candidate_json, ensure_ascii=False, indent=2)}\n```"
+        "Validate whether the following candidate result matches the schema and current skill constraints.\n\n"
+        f"Candidate result:\n```json\n{json.dumps(candidate_json, ensure_ascii=False, indent=2)}\n```"
     )
     return [
         {"role": "system", "content": _build_validation_system_prompt(context)},
@@ -57,23 +59,31 @@ def build_validation_prompt(context: PromptContext, candidate_json: dict) -> lis
 
 
 def build_extraction_tool_spec() -> dict:
-    """Return the Claude/OpenAI tool schema for structured extraction."""
     schema = ExtractionToolResult.model_json_schema()
     schema.pop("title", None)
     return {
         "name": "extract_requirement",
-        "description": "Extract a structured requirement document with missing field tracking.",
+        "description": "Extract a structured requirement document with pending item tracking.",
         "parameters": schema,
     }
 
 
 def build_question_plan_tool_spec() -> dict:
-    """Return the Claude/OpenAI tool schema for question planning."""
     schema = QuestionPlan.model_json_schema()
     schema.pop("title", None)
     return {
         "name": "build_question_plan",
-        "description": "Generate the next 1 to 3 follow-up questions from missing fields.",
+        "description": "Return the current pending items in a structured pending-items payload.",
+        "parameters": schema,
+    }
+
+
+def build_atomic_action_plan_tool_spec() -> dict:
+    schema = AtomicActionPlanDraft.model_json_schema()
+    schema.pop("title", None)
+    return {
+        "name": "build_atomic_action_plan",
+        "description": "Generate a linear execution-path plan from a test case and its preconditions.",
         "parameters": schema,
     }
 
@@ -90,32 +100,64 @@ def build_refine_prompt(
     user_input: str,
     skill: dict,
     extracted_so_far: dict,
-    missing_fields: list[dict],
+    pending_items: list[dict],
 ) -> list[dict]:
-    normalized_missing = [_normalize_missing_field(field) for field in missing_fields]
+    normalized_pending = [_normalize_pending_item(field) for field in pending_items]
     context = PromptContext(
         skill_name=skill.get("skill", "unknown"),
         skill_spec=skill,
         current_document=None,
-        missing_fields=normalized_missing,
+        pending_items=normalized_pending,
         conversation_history=[{"role": "user", "content": user_input}],
         similar_cases=[],
     )
     user = (
-        "你正在基于已抽取结果补全缺失字段。\n\n"
-        f"当前已抽取结果:\n```json\n{json.dumps(extracted_so_far, ensure_ascii=False, indent=2)}\n```\n"
-        f"缺失字段:\n```json\n{json.dumps(normalized_missing, ensure_ascii=False, indent=2)}\n```\n"
-        f"原始用户输入:\n{user_input}"
+        "You are completing the currently pending items based on the extracted result.\n\n"
+        f"Current extracted result:\n```json\n{json.dumps(extracted_so_far, ensure_ascii=False, indent=2)}\n```\n"
+        f"pending_items:\n```json\n{json.dumps(normalized_pending, ensure_ascii=False, indent=2)}\n```\n"
+        f"Original user input:\n{user_input}"
     )
     return [
         {
             "role": "system",
             "content": _build_refine_system_prompt(context)
             + "\noutput_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after."
-            + "\nfield_rule: use missing_fields exactly; do not emit MissingFields, Missing Fields, or localized aliases.",
+            + "\nfield_rule: use pending_items exactly.",
         },
         {"role": "user", "content": user},
     ]
+
+
+def build_atomic_action_plan_prompt(context: PromptContext, test_case: dict) -> list[dict]:
+    if test_case is None:
+        raise ValueError("test_case is required for atomic action planning")
+    case_id = test_case.get("case_id")
+    if not case_id:
+        raise ValueError("test_case.case_id is required for atomic action planning")
+    user = (
+        "Generate a linear execution-plan draft from the current requirement draft and the selected test case.\n"
+        "Only output the execution path; do not output device-level atomic actions.\n\n"
+        f"case_id: {case_id}\n\n"
+        f"current_document:\n```json\n{json.dumps(context.current_document.model_dump(), ensure_ascii=False, indent=2) if context.current_document else 'null'}\n```\n\n"
+        f"test_case:\n```json\n{json.dumps(test_case, ensure_ascii=False, indent=2)}\n```\n\n"
+        f"pending_items:\n```json\n{json.dumps([m.model_dump() for m in context.pending_items], ensure_ascii=False, indent=2)}\n```"
+    )
+    system = (
+        "You are a structured execution-path planner.\n"
+        "Task: generate one linear AtomicActionPlanDraft for the single provided test case.\n"
+        "The returned case_id must match the provided test_case.case_id exactly.\n"
+        "start_state must align with current_location preconditions, and entry_point must align with entry_path preconditions.\n"
+        "preconditions are planning assumptions; do not require them to be verified inside the planner.\n"
+        "Keep business and environment branches in branch_rules. Do not expand into a tree.\n"
+        "If the target UI is not already the start_state, include explicit navigation in route_steps.\n"
+        "Do not emit device coordinates, xpath, or atomic tap/swipe actions.\n"
+        "route_steps.action must be a short click-style phrase, such as clicking an entry, button, card, tab, confirm action, back action, or wait action.\n"
+        "route_steps.target must be a short UI noun phrase such as an entry, button, card, tab, dialog, page, or popup name.\n"
+        "route_steps.expected must be a short expected-state phrase, such as success, dialog shown, payment started, or reward collected.\n"
+        "fallback_steps must use the same short phrase rules as route_steps.\n"
+        "Output only JSON."
+    )
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 def _build_extraction_system_prompt(context: PromptContext) -> str:
@@ -146,16 +188,32 @@ def _build_extraction_system_prompt(context: PromptContext) -> str:
     )
 
     return (
-        "你是结构化需求抽取器。\n"
-        "任务：从输入中抽取事实、逻辑和候选测试信息，严格遵守 schema。\n"
-        "不要编造信息，不确定的内容必须留空或进入 missing_fields。\n"
-        "统一字段名，只允许 missing_fields，不要输出 MissingFields 或 Missing Fields。\n\n"
-        "missing_fields 每一项必须使用 path / reason / priority 三个字段，path 代表缺失字段路径，优先使用 path，不要使用 field 或 name 作为输出字段名。\n\n"
+        "You are a structured requirement extractor.\n"
+        "Task: extract facts, logic, and candidate test information from the input and strictly follow the schema.\n"
+        "Do not invent information. Unknown content must be left blank or moved into pending_items.\n"
+        "Use only the field name pending_items.\n"
+        "Each pending_items entry must use path / status / reason / priority / source / quality / details / blocking_by.\n"
+        "details should contain short evidence-like notes that explain why the item is ambiguous, conflicting, or underspecified.\n"
+        "blocking_by must be a list of strings; do not collapse multiple blockers into a single string.\n"
+        "quality must be one of clear / ambiguous / conflicting / underspecified.\n"
+        "Use ambiguous when the field has multiple possible interpretations.\n"
+        "Use conflicting when the input contains contradictory statements.\n"
+        "Use underspecified when the input is too sparse to determine the field precisely.\n"
+        "Use status only for workflow state: missing / provided / validated / blocked.\n"
+        "If status is need_more_info, pending_items must be non-empty and should describe the highest-priority missing or unclear items.\n"
+        "priority levels: critical / high / medium / low.\n\n"
+        "Test cases must include structured preconditions. If a scenario depends on current UI location or navigation entry, "
+        "preconditions must explicitly state it. Do not assume the target screen is already open.\n"
+        "Test case steps must stay at the scenario-path level. Do not emit device coordinates, xpath, or atomic tap/swipe actions. "
+        "When a test path requires entering a feature from a specific screen, include that entry path as a precondition.\n\n"
+        "Also extract an AtomicActionPlanDraft for each executable scenario. Keep it linear. Preserve environment and business branches "
+        "in branch_rules, but do not expand them into a tree. AtomicActionPlanDraft must describe execution path only, not device-level primitives.\n"
+        "Its route_steps must make explicit navigation when the start_state is not already the target UI.\n\n"
         f"skill: {context.skill_name}\n"
         f"target_schema: {target_schema}\n"
         f"question_order: {question_order}\n"
         f"required_groups: {required_groups}\n\n"
-        "skill 字段:\n"
+        "skill fields:\n"
         + "\n".join(schema_lines)
         + "\n\n"
         "field_strategy:\n"
@@ -165,7 +223,7 @@ def _build_extraction_system_prompt(context: PromptContext) -> str:
         + "\n\n"
         + _format_context_history(context)
         + _format_similar_cases(context.similar_cases)
-        + "\n输出要求：只输出 JSON，不要解释。"
+        + "\nOutput only JSON."
     )
 
 
@@ -187,34 +245,43 @@ def _build_extraction_user_prompt(context: PromptContext) -> str:
 def _build_question_plan_system_prompt(context: PromptContext) -> str:
     skill = context.skill_spec
     return (
-        "你是需求问询规划器。\n"
-        "任务：根据缺失字段生成 1 到 3 个最关键的问题。\n"
-        "问题要具体、可回答、且只问会影响结构化结果完整性的内容。\n"
-        "不要重复已知信息。\n"
-        "统一字段名，只允许 missing_fields，不要输出 MissingFields 或 Missing Fields。\n\n"
-        "missing_fields 每一项必须使用 path / reason / priority 三个字段，path 代表缺失字段路径，优先使用 path，不要使用 field 或 name 作为输出字段名。\n\n"
+        "You are a structured follow-up planner.\n"
+        "Task: return the current pending items as the follow-up planning payload.\n"
+        "Do not invent new fields or free-form question text.\n"
+        "Use only the field name pending_items.\n"
+        "Each pending_items entry must use path / status / reason / priority / source / quality / details / blocking_by.\n"
+        "details should contain short evidence-like notes that explain why the item is ambiguous, conflicting, or underspecified.\n"
+        "blocking_by must be a list of strings; do not collapse multiple blockers into a single string.\n"
+        "quality must be one of clear / ambiguous / conflicting / underspecified.\n"
+        "Use ambiguous when the field has multiple possible interpretations.\n"
+        "Use conflicting when the input contains contradictory statements.\n"
+        "Use underspecified when the input is too sparse to determine the field precisely.\n"
+        "Use status only for workflow state: missing / provided / validated / blocked.\n"
+        "priority levels: critical / high / medium / low.\n\n"
+        "If the current scenario depends on navigation or entry conditions, ask for the current location, entry path, or other "
+        "preconditions before asking about deeper business details.\n\n"
         f"skill: {context.skill_name}\n"
         f"target_schema: {skill.get('target_schema', 'RequirementDocument')}\n"
         f"question_order: {skill.get('question_order', [])}\n"
         f"required_groups: {skill.get('required_groups', [])}\n\n"
         "mapping_rule: prioritize missing facts first, then rule inputs, then test design inputs.\n\n"
-        "输出要求：只输出 JSON。"
+        "Output only JSON."
     )
 
 
 def _build_question_plan_user_prompt(context: PromptContext) -> str:
     return (
-        "请根据当前缺失字段生成下一轮问询。\n\n"
-        f"当前缺失字段:\n```json\n{json.dumps([m.model_dump() for m in context.missing_fields], ensure_ascii=False, indent=2)}\n```"
+        "Return the current pending items as the follow-up planning payload.\n"
+        f"pending_items:\n```json\n{json.dumps([m.model_dump() for m in context.pending_items], ensure_ascii=False, indent=2)}\n```"
     )
 
 
 def _build_validation_system_prompt(context: PromptContext) -> str:
     skill = context.skill_spec
     return (
-        "你是结构化结果校验器。\n"
-        "检查字段类型、枚举、ID 格式、引用完整性、事实与逻辑的矛盾关系。\n"
-        "输出只允许 JSON。\n\n"
+        "You are a structured result validator.\n"
+        "Check field types, enums, IDs, completeness, evidence linkage, and logical consistency.\n"
+        "Output only JSON.\n\n"
         f"skill: {context.skill_name}\n"
         f"target_schema: {skill.get('target_schema', 'RequirementDocument')}"
     )
@@ -223,21 +290,21 @@ def _build_validation_system_prompt(context: PromptContext) -> str:
 def _build_refine_system_prompt(context: PromptContext) -> str:
     skill = context.skill_spec
     return (
-        "你是结构化需求补全器。\n"
-        "只补全当前缺失字段，保留已有值，不要重写整个文档。\n"
-        "如果仍然缺信息，继续返回缺失字段。\n\n"
+        "You are a structured requirement completer.\n"
+        "Only fill the currently pending items, keep existing values, do not rewrite the whole document.\n"
+        "If information is still missing, continue returning pending_items.\n\n"
         f"required_groups: {skill.get('required_groups', [])}\n"
         "mapping_rule: preserve SourceFact values; only derive DerivedLogic from grouped inputs.\n"
         "output_rules: return exactly one JSON object, with no markdown fences, no commentary, and no extra text before or after.\n"
-        "field_rule: use missing_fields exactly; do not emit MissingFields, Missing Fields, or localized aliases.\n"
-        "missing_fields item schema: {\"path\": string, \"reason\": string, \"priority\": \"high|medium|low\"}; do not use field/name/suggested_question as top-level keys."
+        "field_rule: use pending_items exactly.\n"
+        "pending_items item schema: {\"path\": string, \"status\": \"missing|provided|validated|blocked\", \"quality\": \"clear|ambiguous|conflicting|underspecified\", \"reason\": string, \"priority\": \"critical|high|medium|low\", \"source\": string, \"blocking_by\": array}; do not use field/name/suggested_question as top-level keys."
     )
 
 
 def _format_context_history(context: PromptContext) -> str:
     if not context.conversation_history:
         return ""
-    lines = ["历史对话:"]
+    lines = ["Conversation history:"]
     for turn in context.conversation_history:
         lines.append(f"- {turn.role}: {turn.content}")
     return "\n".join(lines) + "\n"
@@ -246,7 +313,7 @@ def _format_context_history(context: PromptContext) -> str:
 def _format_similar_cases(similar_cases: list[dict]) -> str:
     if not similar_cases:
         return ""
-    lines = ["相似案例:"]
+    lines = ["Similar cases:"]
     for idx, case in enumerate(similar_cases[:3], 1):
         lines.append(f"- case {idx}: {case.get('text', '')[:500]}")
     return "\n".join(lines) + "\n"
@@ -259,24 +326,36 @@ def _latest_user_input(context: PromptContext) -> str:
     return ""
 
 
-def _normalize_missing_field(field: dict) -> dict:
+def _normalize_pending_item(field: dict) -> dict:
     if "path" in field and "reason" in field:
         return {
             "path": field["path"],
+            "status": field.get("status", "missing"),
             "reason": field["reason"],
             "priority": field.get("priority", "high"),
+            "source": field.get("source", "extraction"),
+            "blocking_by": field.get("blocking_by", []),
         }
 
     name = field.get("name", "unknown")
     reason = field.get("ask") or field.get("pitfall") or "Missing required field"
     priority = "high" if field.get("required", False) else "medium"
-    return {"path": name, "reason": reason, "priority": priority}
+    return {
+        "path": name,
+        "status": field.get("status", "missing"),
+        "reason": reason,
+        "priority": priority,
+        "source": field.get("source", "extraction"),
+        "blocking_by": field.get("blocking_by", []),
+    }
 
 
 __all__ = [
     "build_extraction_prompt",
     "build_extraction_prompt_legacy",
     "build_extraction_tool_spec",
+    "build_atomic_action_plan_prompt",
+    "build_atomic_action_plan_tool_spec",
     "build_question_plan_prompt",
     "build_question_plan_tool_spec",
     "build_refine_prompt",
