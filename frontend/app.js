@@ -19,6 +19,7 @@ import {
   renderPayload,
   renderSessionList,
 } from "./renderers.js";
+import { getSessionActionEntry, isSessionAction } from "./actions.js";
 
 const el = (id) => document.getElementById(id);
 
@@ -296,8 +297,8 @@ function renderSelectedFieldDetail(document, pendingItems, selectedPath, stage) 
 function handleResultActionClick(event) {
   const detailAction = event.target.closest("[data-detail-action]");
   if (detailAction) {
-    const action = detailAction.dataset.detailAction;
-    if (action === "next-pending") {
+    const detailActionName = detailAction.dataset.detailAction;
+    if (detailActionName === "next-pending") {
       const nextPath = findNextPendingPath(state.selectedPath, lastDocumentPaths, lastPendingPaths);
       if (nextPath) {
         state.selectedPath = nextPath;
@@ -320,19 +321,13 @@ function handleResultActionClick(event) {
     renderStructuredView(state.lastPayload);
     return;
   }
-  const target = event.target.closest("[data-session-action]");
-  if (!target) return;
-  const action = target.dataset.session-action;
-  const mapping = {
-    "confirm-requirement": ["确认需求中...", "需求已确认"],
-    "reopen-requirement": ["解锁需求中...", "需求已解锁"],
-    "confirm-test": ["确认测试中...", "测试已确认"],
-    "reopen-test": ["解锁测试中...", "测试已解锁"],
-    archive: ["归档中...", "会话已归档"],
-  };
-  const entry = mapping[action];
+  const sessionActionTarget = event.target.closest("[data-session-action]");
+  if (!sessionActionTarget) return;
+  const sessionActionName = sessionActionTarget.dataset.sessionAction;
+  if (!isSessionAction(sessionActionName)) return;
+  const entry = getSessionActionEntry(sessionActionName);
   if (!entry) return;
-  invokeSessionAction(action, entry[0], entry[1]).catch((err) => {
+  invokeSessionAction(sessionActionName, entry.loadingText, entry.successMessage).catch((err) => {
     state.lastActionError = err?.payload || null;
     renderStructuredView(state.lastPayload);
     appendSystem(formatActionError(err));
