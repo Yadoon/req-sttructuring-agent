@@ -61,7 +61,7 @@ app.add_middleware(
 )
 
 session_store: dict[str, StructuredConversation] = {}
-session_store.update(load_all_sessions(session_data_dir, engine, config.get("structuring", {}).get("max_rounds", 5)))
+session_store.update(load_all_sessions(session_data_dir, engine, config.get("structuring", {}).get("max_rounds", 100)))
 
 
 @app.exception_handler(ConfirmationConflictError)
@@ -120,6 +120,7 @@ class SessionResponse(BaseModel):
     status: str
     skill_name: str | None = None
     round: int = 0
+    max_rounds: int | None = None
     message: str | None = None
     document: RequirementDraft | RequirementDocument | None = None
     extraction: ExtractionResult | None = None
@@ -249,7 +250,7 @@ def analyze_structured(req: AnalyzeRequest):
 @app.post("/sessions", response_model=SessionResponse)
 def create_session(req: SessionCreateRequest):
     session_id = f"sess_{uuid4().hex[:12]}"
-    convo = StructuredConversation(engine, config.get("structuring", {}).get("max_rounds", 5))
+    convo = StructuredConversation(engine, config.get("structuring", {}).get("max_rounds", 100))
     session_store[session_id] = convo
     payload = convo.handle_input(req.text)
     _persist_session(session_id, convo)
@@ -424,6 +425,7 @@ def _conversation_payload(convo: StructuredConversation) -> dict:
         "status": status,
         "skill_name": convo._coordinator.context.skill_name,
         "round": convo.round,
+        "max_rounds": getattr(convo, "_max_rounds", None),
         "message": None,
         "document": convo.document,
         "extraction": convo.extraction,

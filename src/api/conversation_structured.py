@@ -25,7 +25,7 @@ class StructuredConversationState(Enum):
 
 
 class StructuredConversation:
-    def __init__(self, engine, max_rounds: int = 5):
+    def __init__(self, engine, max_rounds: int = 100):
         self._engine = engine
         self._max_rounds = max_rounds
         self._coordinator = ConversationCoordinator(getattr(engine, "_skills", None))
@@ -167,12 +167,17 @@ class StructuredConversation:
             extraction=extraction,
         )
     def _format_pending_items_message(self, pending_items) -> str:
+        pending_items = [item for item in pending_items if self._pending_item_quality(item) != "clear"]
         if not pending_items:
             return "structured extraction complete"
         lines = ["The current request still needs the following details:"]
         for idx, item in enumerate(pending_items[:3], 1):
             lines.append(f"{idx}. {item.path} - {item.reason}")
         return "\n".join(lines)
+
+    def _pending_item_quality(self, item) -> str:
+        quality = getattr(item, "quality", None)
+        return quality.value if hasattr(quality, "value") else str(quality or "clear")
 
     def _build_response(
         self,

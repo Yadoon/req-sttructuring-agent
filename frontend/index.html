@@ -56,21 +56,19 @@
             <div><span>API</span><strong id="apiBaseLabel">http://127.0.0.1:8000</strong></div>
             <div><span>Session</span><strong id="sessionIdLabel">-</strong></div>
             <div><span>Status</span><strong id="statusLabel">idle</strong></div>
+            <div><span>Max Rounds</span><strong id="maxRoundsLabel">20</strong></div>
           </div>
         </section>
 
         <section class="grid">
           <section class="panel">
-            <h2>新会话</h2>
-            <textarea id="initialText" rows="8" placeholder="贴入一份需求文档，比如：每月签到礼包..."></textarea>
-            <div class="row">
-              <button id="createSessionBtn">创建会话</button>
-            </div>
+            <h2>对话历史</h2>
+            <div id="history" class="log"></div>
           </section>
 
           <section class="panel">
-            <h2>继续对话</h2>
-            <textarea id="followupText" rows="8" placeholder="补充一条信息，比如：活动从每月1号开始，连续签到7天。"></textarea>
+            <h2>输入消息</h2>
+            <textarea id="messageText" rows="8" placeholder="输入新的需求、补充说明或确认信息。若当前没有会话，将自动创建新会话。"></textarea>
             <div class="row">
               <button id="sendBtn">发送消息</button>
               <button id="refreshBtn" class="ghost">刷新状态</button>
@@ -80,11 +78,6 @@
         </section>
 
         <section class="grid tall">
-          <section class="panel">
-            <h2>对话历史</h2>
-            <div id="history" class="log"></div>
-          </section>
-
           <section class="panel">
             <h2>当前结果</h2>
             <pre id="result" class="code"></pre>

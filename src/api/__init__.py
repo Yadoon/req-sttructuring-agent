@@ -71,7 +71,7 @@ def main():
     from api.conversation import Conversation
     from api.cli import run_cli
 
-    conversation = Conversation(engine, config.get("structuring", {}).get("max_rounds", 5))
+    conversation = Conversation(engine, config.get("structuring", {}).get("max_rounds", 100))
     run_cli(conversation)
 
 

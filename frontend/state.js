@@ -5,6 +5,7 @@ export const UI_KEY = "req_structuring_agent_ui";
 export const state = {
   sessionId: null,
   apiBase: "http://127.0.0.1:8000",
+  maxRounds: 20,
   lastPayload: null,
   lastActionError: null,
   currentDocument: null,
@@ -16,4 +17,5 @@ export const state = {
   archivedPanelCollapsed: false,
   closedPanelCollapsed: false,
   suggestionOnly: false,
+  resultExpanded: false,
 };

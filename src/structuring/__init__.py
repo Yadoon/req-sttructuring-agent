@@ -34,7 +34,7 @@ class StructuringEngine:
         self._ai = ai_client
         self._extractor = ExtractorAgent(ai_client)
         cfg = config or {}
-        self._max_rounds = cfg.get("max_rounds", 5)
+        self._max_rounds = cfg.get("max_rounds", 100)
 
     def process(self, user_input: str) -> dict:
         document, skill_name, extracted = self.process_structured(user_input)

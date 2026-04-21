@@ -60,7 +60,7 @@ def payload_to_context(payload: dict[str, Any]) -> SharedContext:
     )
 
 
-def restore_session(payload: dict[str, Any], engine, max_rounds: int = 5) -> StructuredConversation:
+def restore_session(payload: dict[str, Any], engine, max_rounds: int = 100) -> StructuredConversation:
     from api.conversation_structured import StructuredConversation
     from api.coordinator import ConversationCoordinator
 
@@ -70,7 +70,7 @@ def restore_session(payload: dict[str, Any], engine, max_rounds: int = 5) -> Str
     return convo
 
 
-def load_all_sessions(data_dir: Path, engine, max_rounds: int = 5) -> dict[str, StructuredConversation]:
+def load_all_sessions(data_dir: Path, engine, max_rounds: int = 100) -> dict[str, StructuredConversation]:
     sessions: dict[str, StructuredConversation] = {}
     if not data_dir.exists():
         return sessions

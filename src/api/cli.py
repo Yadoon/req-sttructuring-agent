@@ -44,7 +44,7 @@ def run_cli(conversation: Conversation, output_dir: str = "output"):
                 _confirm_and_save(card, conversation, output_dir)
             print("\n" + "-" * 40)
             print("You can continue with a new activity plan, or type 'quit' to exit.\n")
-            conversation = Conversation(conversation._engine, conversation._max_rounds)
+    conversation = Conversation(conversation._engine, conversation._max_rounds)
 
 
 def _display_result(result: dict, conversation: Conversation):

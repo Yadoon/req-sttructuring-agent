@@ -54,8 +54,8 @@ export function renderHistory(history) {
   }
   return history
     .map(
-      (item) => `
-        <div class="bubble ${item.role}">
+      (item, index) => `
+        <div class="bubble ${item.role}" data-history-index="${index}">
           <div class="meta">${escapeHtml(item.title)}</div>
           <div class="bubble-body">${escapeHtml(item.content)}</div>
         </div>

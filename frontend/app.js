@@ -28,8 +28,8 @@ const refs = {
   apiBaseLabel: el("apiBaseLabel"),
   sessionIdLabel: el("sessionIdLabel"),
   statusLabel: el("statusLabel"),
-  initialText: el("initialText"),
-  followupText: el("followupText"),
+  maxRoundsLabel: el("maxRoundsLabel"),
+  messageText: el("messageText"),
   sessionList: el("sessionList"),
   archivedSessionList: el("archivedSessionList"),
   closedSessionList: el("closedSessionList"),
@@ -42,7 +42,6 @@ const refs = {
   history: el("history"),
   result: el("result"),
   loadingMask: el("loadingMask"),
-  createSessionBtn: el("createSessionBtn"),
   sendBtn: el("sendBtn"),
   refreshBtn: el("refreshBtn"),
   closeBtn: el("closeBtn"),
@@ -55,7 +54,7 @@ let lastDocumentPaths = [];
 
 function setLoading(isLoading, text = "加载中...") {
   state.loading = isLoading;
-  const buttons = [refs.createSessionBtn, refs.sendBtn, refs.refreshBtn, refs.closeBtn, refs.newSessionBtn].filter(Boolean);
+  const buttons = [refs.sendBtn, refs.refreshBtn, refs.closeBtn, refs.newSessionBtn].filter(Boolean);
   if (refs.loadingMask) {
     refs.loadingMask.classList.toggle("show", isLoading);
     const label = refs.loadingMask.querySelector(".loading-text");
@@ -79,11 +78,36 @@ function updateHeader(data = {}) {
   refs.apiBaseLabel.textContent = state.apiBase;
   refs.sessionIdLabel.textContent = state.sessionId || "-";
   refs.statusLabel.textContent = data.status || state.lastPayload?.status || "idle";
+  refs.maxRoundsLabel.textContent = String(data.max_rounds ?? state.maxRounds ?? 20);
 }
 
 function appendBubble(role, title, content) {
-  historyItems.unshift({ role, title, content });
+  historyItems.push({ role, title, content });
   refs.history.innerHTML = renderHistory(historyItems);
+  scrollHistoryToBottom();
+}
+
+function replaceHistory(items) {
+  historyItems.length = 0;
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!item) continue;
+      historyItems.push({
+        role: item.role || "assistant",
+        title: item.title || item.role || "assistant",
+        content: item.content || "",
+      });
+    }
+  }
+  refs.history.innerHTML = renderHistory(historyItems);
+  scrollHistoryToBottom();
+}
+
+function scrollHistoryToBottom() {
+  if (!refs.history) return;
+  requestAnimationFrame(() => {
+    refs.history.scrollTop = refs.history.scrollHeight;
+  });
 }
 
 function appendSystem(message) {
@@ -137,8 +161,7 @@ function resetSessionView() {
   state.lastPayload = null;
   state.lastActionError = null;
   state.loading = false;
-  refs.initialText.value = "";
-  refs.followupText.value = "";
+  refs.messageText.value = "";
   historyItems.length = 0;
   refs.history.innerHTML = "";
   renderStructuredView({ hint: "请先输入需求文档并创建会话。页面会直接展示服务端返回的 JSON。" });
@@ -157,6 +180,7 @@ async function invokeSessionAction(path, loadingText, successMessage) {
     });
     state.lastPayload = payload;
     state.lastActionError = null;
+    state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
     updateHeader(payload);
     renderStructuredView(payload);
     appendSystem(successMessage);
@@ -182,7 +206,7 @@ function renderStructuredView(payload) {
 
   const document = payload.document || payload.extraction?.document || payload.current_document || null;
   const suggestedDocument = payload.suggested_document || null;
-  const pendingItems = Array.isArray(payload.pending_items) ? payload.pending_items : [];
+  const pendingItems = filterPendingItems(Array.isArray(payload.pending_items) ? payload.pending_items : []);
   const extraction = payload.extraction || {};
   const stage = String(payload.status || "");
   window.__REQ_STAGE__ = stage;
@@ -202,6 +226,7 @@ function renderStructuredView(payload) {
   const extractionHtml = renderPayload(extraction);
   const detailHtml = renderSelectedFieldDetail(document, pendingItems, state.selectedPath, stage);
   const legendHtml = renderLegend();
+  const expanded = Boolean(state.resultExpanded);
 
   refs.result.innerHTML = `
     <section class="summary-section">
@@ -212,30 +237,40 @@ function renderStructuredView(payload) {
       ${actions}
     </section>
     ${legendHtml}
-    <div class="result-grid">
-      <section class="summary-section result-panel">
-        <div class="summary-subhead">current_document</div>
-        ${documentHtml}
-      </section>
-      ${suggestionHtml}
-      <section class="summary-section result-panel">
-        <div class="summary-subhead">field_detail</div>
-        ${detailHtml}
-      </section>
-      <section class="summary-section result-panel">
-        <div class="summary-subhead">pending_items</div>
-        ${pendingHtml}
-      </section>
-      <section class="summary-section result-panel">
-        <div class="summary-subhead">extraction</div>
-        ${extractionHtml}
-      </section>
-      <section class="summary-section result-panel">
-        <div class="summary-subhead">原始响应</div>
-        ${renderPayload(json)}
-      </section>
-    </div>
+    <details class="result-details" ${expanded ? "open" : ""}>
+      <summary class="result-details-summary">
+        <span>展开完整结果</span>
+        <span class="result-details-hint">${expanded ? "收起" : "查看 current_document / pending / raw JSON"}</span>
+      </summary>
+      <div class="result-grid">
+        <section class="summary-section result-panel">
+          <div class="summary-subhead">current_document</div>
+          ${documentHtml}
+        </section>
+        ${suggestionHtml}
+        <section class="summary-section result-panel">
+          <div class="summary-subhead">field_detail</div>
+          ${detailHtml}
+        </section>
+        <section class="summary-section result-panel">
+          <div class="summary-subhead">pending_items</div>
+          ${pendingHtml}
+        </section>
+        <section class="summary-section result-panel">
+          <div class="summary-subhead">extraction</div>
+          ${extractionHtml}
+        </section>
+        <section class="summary-section result-panel">
+          <div class="summary-subhead">原始响应</div>
+          ${renderPayload(json)}
+        </section>
+      </div>
+    </details>
   `;
+}
+
+function filterPendingItems(items) {
+  return (Array.isArray(items) ? items : []).filter((item) => normalizePendingQuality(item?.quality) !== "clear");
 }
 
 function renderLegend() {
@@ -259,7 +294,9 @@ function renderSelectedFieldDetail(document, pendingItems, selectedPath, stage) 
     return `<div class="summary-note">点击字段树中的某一项，可在这里查看字段详情。</div>`;
   }
   const value = getValueByPath(document, selectedPath);
-  const pending = Array.isArray(pendingItems) ? pendingItems.filter((item) => pathMatches(item?.path, selectedPath)) : [];
+  const pending = Array.isArray(pendingItems)
+    ? pendingItems.filter((item) => normalizePendingQuality(item?.quality) !== "clear" && pathMatches(item?.path, selectedPath))
+    : [];
   const locked = isDocumentLocked(selectedPath, stage);
   const editable = isDocumentEditable(selectedPath, stage);
   const status = locked ? "locked" : editable ? "editable" : "neutral";
@@ -521,51 +558,42 @@ function formatDetailValue(value) {
   return JSON.stringify(value, null, 2);
 }
 
-async function createSession() {
-  await withLoading("创建会话中...", async () => {
-    state.showArchived = false;
-    state.archivedPanelCollapsed = false;
-    const apiBase = refs.apiBase.value.trim().replace(/\/$/, "");
-    state.apiBase = apiBase || state.apiBase;
-    const text = refs.initialText.value.trim();
-    if (!text) {
-      appendSystem("请先输入需求文档。");
-      return;
-    }
-
-    const payload = await requestJson(`${state.apiBase}/sessions`, {
-      method: "POST",
-      body: JSON.stringify({ text, skill_name: null }),
-    });
-
-    state.sessionId = payload.session_id;
-    state.lastPayload = payload;
-    state.lastActionError = null;
-    updateHeader(payload);
-    renderStructuredView(payload);
-    appendBubble("user", "需求", text);
-    appendBubble("assistant", payload.status || "need_more_info", payload.message || "已创建会话");
-    writeDraft(payload.session_id, { initialText: text, followupText: "" });
-    upsertSessionSummary({
-      sessionId: payload.session_id,
-      title: deriveSessionTitle(text, payload.skill_name),
-      status: payload.status,
-      skillName: payload.skill_name,
-      updatedAt: new Date().toISOString(),
-    });
-  });
-}
-
 async function sendMessage() {
   await withLoading("补充中...", async () => {
-    if (!state.sessionId) {
-      appendSystem("请先创建会话。");
+    const text = refs.messageText.value.trim();
+    if (!text) {
+      appendSystem("请输入消息。");
       return;
     }
 
-    const text = refs.followupText.value.trim();
-    if (!text) {
-      appendSystem("请输入补充内容。");
+    if (!state.sessionId) {
+      const apiBase = refs.apiBase.value.trim().replace(/\/$/, "");
+      state.apiBase = apiBase || state.apiBase;
+      const payload = await requestJson(`${state.apiBase}/sessions`, {
+        method: "POST",
+        body: JSON.stringify({ text, skill_name: null }),
+      });
+
+      state.sessionId = payload.session_id;
+      state.lastPayload = payload;
+      state.lastActionError = null;
+      state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
+      updateHeader(payload);
+      renderStructuredView(payload);
+      replaceHistory(payload.history || []);
+      if (!payload.history?.length) {
+        appendBubble("user", "需求", text);
+        appendBubble("assistant", payload.status || "need_more_info", payload.message || "已创建会话");
+      }
+      refs.messageText.value = "";
+      writeDraft(payload.session_id, { messageText: text });
+      upsertSessionSummary({
+        sessionId: payload.session_id,
+        title: deriveSessionTitle(text, payload.skill_name),
+        status: payload.status,
+        skillName: payload.skill_name,
+        updatedAt: new Date().toISOString(),
+      });
       return;
     }
 
@@ -576,11 +604,16 @@ async function sendMessage() {
 
     state.lastPayload = payload;
     state.lastActionError = null;
+    state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
     updateHeader(payload);
     renderStructuredView(payload);
-    appendBubble("user", "补充", text);
-    appendBubble("assistant", payload.status || "need_more_info", payload.message || "已收到补充");
-    writeDraft(state.sessionId, { followupText: text });
+    replaceHistory(payload.history || []);
+    if (!payload.history?.length) {
+      appendBubble("user", "补充", text);
+      appendBubble("assistant", payload.status || "need_more_info", payload.message || "已收到补充");
+    }
+    refs.messageText.value = "";
+    writeDraft(state.sessionId, { messageText: text });
     upsertSessionSummary({
       sessionId: state.sessionId,
       title:
@@ -602,8 +635,10 @@ async function refreshSession() {
     const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}`);
     state.lastPayload = payload;
     state.lastActionError = null;
+    state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
     updateHeader(payload);
     renderStructuredView(payload);
+    replaceHistory(payload.history || []);
     appendSystem(`已刷新会话 ${state.sessionId}`);
     upsertSessionSummary({
       sessionId: state.sessionId,
@@ -626,6 +661,7 @@ async function closeSession() {
     });
     state.lastPayload = payload;
     state.lastActionError = null;
+    state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
     updateHeader(payload);
     renderStructuredView(payload);
     appendSystem(`会话 ${state.sessionId} 已关闭`);
@@ -646,9 +682,10 @@ async function switchSession(sessionId) {
     state.sessionId = sessionId;
     state.lastPayload = payload;
     state.lastActionError = null;
-    historyItems.length = 0;
+    state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
     updateHeader(payload);
     renderStructuredView(payload);
+    replaceHistory(payload.history || []);
     appendSystem(`已切换到会话 ${sessionId}`);
     applyDraft(sessionId, refs);
     renderSessionCards();
@@ -656,7 +693,6 @@ async function switchSession(sessionId) {
 }
 
 function bindEvents() {
-  refs.createSessionBtn.addEventListener("click", () => createSession().catch((err) => appendSystem(err.message)));
   refs.sendBtn.addEventListener("click", () => sendMessage().catch((err) => appendSystem(err.message)));
   refs.refreshBtn.addEventListener("click", () => refreshSession().catch((err) => appendSystem(err.message)));
   refs.closeBtn.addEventListener("click", () => closeSession().catch((err) => appendSystem(err.message)));
@@ -684,8 +720,8 @@ function bindEvents() {
   });
   refs.sessionList.addEventListener("click", handleSessionListClick);
   refs.archivedSessionList.addEventListener("click", handleSessionListClick);
-  refs.initialText.addEventListener("input", () => writeDraft(state.sessionId || "__new__", { initialText: refs.initialText.value }));
-  refs.followupText.addEventListener("input", () => writeDraft(state.sessionId || "__new__", { followupText: refs.followupText.value }));
+  refs.messageText.addEventListener("input", () => writeDraft(state.sessionId || "__new__", { messageText: refs.messageText.value }));
+  refs.history.addEventListener("scroll", () => {});
 }
 
 function handleSessionListClick(event) {
@@ -715,6 +751,8 @@ function init() {
   state.showClosed = Boolean(persistedUi.showClosed);
   state.closedPanelCollapsed = Boolean(persistedUi.closedPanelCollapsed);
   state.suggestionOnly = Boolean(persistedUi.suggestionOnly);
+  state.resultExpanded = Boolean(persistedUi.resultExpanded);
+  state.maxRounds = state.lastPayload?.max_rounds ?? state.maxRounds ?? 20;
   if (refs.apiBase?.value) {
     state.apiBase = refs.apiBase.value.trim().replace(/\/$/, "") || state.apiBase;
   }
@@ -722,6 +760,9 @@ function init() {
   updateHeader();
   renderSessionCards();
   applyDraft(state.sessionId, refs);
+  if (state.sessionId && state.lastPayload?.history) {
+    replaceHistory(state.lastPayload.history);
+  }
   renderStructuredView({ hint: "请先输入需求文档并创建会话。页面会直接展示服务端返回的 JSON。" });
 }
 

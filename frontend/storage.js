@@ -38,8 +38,9 @@ export function applyDraft(sessionId, refs) {
   const drafts = loadDrafts();
   const draft = drafts[sessionId];
   if (!draft) return;
-  if (typeof draft.initialText === "string") refs.initialText.value = draft.initialText;
-  if (typeof draft.followupText === "string") refs.followupText.value = draft.followupText;
+  if (typeof draft.messageText === "string") refs.messageText.value = draft.messageText;
+  if (typeof draft.initialText === "string" && !refs.messageText.value) refs.messageText.value = draft.initialText;
+  if (typeof draft.followupText === "string" && !refs.messageText.value) refs.messageText.value = draft.followupText;
 }
 
 export function clearDraft(sessionId) {
@@ -61,4 +62,3 @@ export function saveUiState(patch) {
   const next = { ...loadUiState(), ...patch };
   localStorage.setItem(UI_KEY, JSON.stringify(next));
 }
-

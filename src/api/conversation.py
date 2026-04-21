@@ -22,7 +22,7 @@ class Conversation:
     Flow: START -> SKILL_MATCHED -> EXTRACTING -> NEED_MORE_INFO <-> EXTRACTING -> COMPLETE
     """
 
-    def __init__(self, engine, max_rounds: int = 5):
+    def __init__(self, engine, max_rounds: int = 100):
         self._engine = engine
         self._max_rounds = max_rounds
         self._state = ConversationState.START
