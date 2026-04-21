@@ -63,3 +63,50 @@ The contract is covered by:
 
 - `tests/test_api_contract.py`
 - `tests/test_session_confirmation_api.py`
+
+## Integration Checklist
+
+Use this list for frontend/backend handoff and smoke testing:
+
+1. Create a session with `POST /sessions`.
+   - Send `{"text":"..."}`.
+   - Expect `HTTP 200`.
+   - Expect `code = 0`.
+   - Expect `data.session_id`.
+
+2. Fetch the same session with `GET /sessions/{session_id}`.
+   - Expect `HTTP 200`.
+   - Expect `code = 0`.
+   - Expect `data.latest_suggestion_id` if a suggestion was generated.
+
+3. Generate a final suggestion with `POST /sessions/{session_id}/suggest-final`.
+   - Send the standard suggestion request body.
+   - Expect `HTTP 200`.
+   - Expect `code = 0`.
+   - Expect `data.suggestion_id`, `data.suggested_document`, `data.diff_summary`, and `data.remaining_gaps`.
+
+4. Apply the suggestion with `POST /sessions/{session_id}/apply-suggestion`.
+   - Send `{"suggestion_id":"..."}` or `{"suggested_document":{...}}`.
+   - Expect `HTTP 200`.
+   - Expect `code = 0`.
+   - Expect `data.document`.
+
+5. Confirm resource-not-found behavior.
+   - Use a missing `session_id`.
+   - Expect `HTTP 404`.
+   - Keep the existing `{"detail": "..."}` body shape.
+
+6. Confirm business-error behavior.
+   - Omit required fields or use an invalid `suggestion_id`.
+   - Expect `HTTP 200`.
+   - Expect `code != 0`.
+   - Use `message` for the human-readable error.
+   - Use `data` for error details when available.
+
+## Minimal Frontend Checklist
+
+- `frontend/api.js` must unwrap `code/message/data`.
+- `frontend/app.js` must consume the unwrapped `data`.
+- `requestJson()` must throw when `code != 0`.
+- Session reload must preserve `latest_suggestion_id`.
+- No frontend code should depend on the old top-level response shape.
