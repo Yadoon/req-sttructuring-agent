@@ -1,4 +1,12 @@
 const SESSION_ACTIONS = {
+  "suggest-final": {
+    loadingText: "generating suggestion...",
+    successMessage: "suggestion generated",
+  },
+  "apply-suggestion": {
+    loadingText: "applying suggestion...",
+    successMessage: "suggestion applied",
+  },
   "confirm-requirement": {
     loadingText: "confirming requirement...",
     successMessage: "requirement confirmed",

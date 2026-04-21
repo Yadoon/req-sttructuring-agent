@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from uuid import uuid4
+
 from loguru import logger
 
 from structuring.agents import ExtractorAgent
@@ -133,6 +136,86 @@ class StructuringEngine:
         extracted, _, _ = self._refine_structured_legacy(user_input, skill_name, extracted_so_far)
         logger.info("refine structured complete")
         return extracted
+
+    def suggest_final(
+        self,
+        *,
+        session,
+        scope: str = "all",
+        strictness: str = "balanced",
+        include_test_cases: bool = True,
+        include_logic: bool = True,
+    ) -> dict:
+        context = getattr(getattr(session, "_coordinator", None), "context", None)
+        current_document = getattr(session, "document", None) or getattr(context, "document", None)
+        skill_name = getattr(context, "skill_name", None) or "generic"
+        current_payload = self._document_to_payload(current_document)
+        suggested_payload = self._build_suggested_document(
+            current_payload,
+            skill_name=skill_name,
+            scope=scope,
+            strictness=strictness,
+            include_test_cases=include_test_cases,
+            include_logic=include_logic,
+        )
+        diff_summary = self._diff_documents(current_payload, suggested_payload)
+        remaining_gaps = self._remaining_gaps_from_document(suggested_payload)
+        confidence = self._suggestion_confidence(diff_summary, remaining_gaps, current_payload, suggested_payload)
+        return {
+            "session_id": getattr(context, "session_id", None),
+            "status": "suggested" if suggested_payload else "empty",
+            "current_stage": getattr(context, "stage", "start"),
+            "current_document": current_payload or None,
+            "suggested_document": suggested_payload or None,
+            "diff_summary": diff_summary,
+            "remaining_gaps": remaining_gaps,
+            "confidence": confidence,
+            "notes": self._suggestion_notes(scope, strictness, include_test_cases, include_logic, remaining_gaps),
+            "needs_confirmation": True,
+            "suggestion_id": f"sug_{uuid4().hex[:12]}",
+            "llm_raw_response": None,
+            "llm_parse_error": None,
+        }
+
+    def apply_suggestion(
+        self,
+        *,
+        session,
+        suggested_document: dict | None = None,
+        suggestion_id: str | None = None,
+    ) -> dict:
+        context = getattr(getattr(session, "_coordinator", None), "context", None)
+        if context is None:
+            raise ValueError("session context not available")
+        current_document = getattr(session, "document", None) or getattr(context, "document", None)
+        current_payload = self._document_to_payload(current_document)
+        if suggested_document is None:
+            raise ValueError("suggested_document is required")
+        merged = merge_requirement_draft(current_document, suggested_document)
+        context.document = merged
+        if hasattr(session, "document"):
+            session.document = merged
+        if hasattr(session, "_coordinator"):
+            session._coordinator.context.document = merged
+        diff_summary = self._diff_documents(current_payload, self._document_to_payload(merged))
+        pending_items = []
+        if hasattr(session, "_coordinator") and getattr(session._coordinator, "_skill_manager", None) is not None:
+            pending_items = session._coordinator._derive_pending_items(
+                context.skill_name or "generic",
+                merged,
+                [],
+            )
+        return {
+            "session_id": getattr(context, "session_id", None),
+            "status": "applied",
+            "current_stage": getattr(context, "stage", "start"),
+            "document": self._document_to_payload(merged),
+            "diff_summary": diff_summary,
+            "pending_items": [item.model_dump() for item in pending_items],
+            "notes": [f"applied suggestion {suggestion_id}"] if suggestion_id else [],
+            "llm_raw_response": None,
+            "llm_parse_error": None,
+        }
 
     def _build_context(
         self,
@@ -632,6 +715,178 @@ class StructuringEngine:
             return []
         matched = self._skills.get(response.replace('"', "").replace("'", ""))
         return [matched] if matched else []
+
+    def _document_to_payload(self, document):
+        if document is None:
+            return {}
+        if hasattr(document, "model_dump"):
+            return document.model_dump(exclude_none=True)
+        if isinstance(document, dict):
+            return dict(document)
+        return {}
+
+    def _build_suggested_document(
+        self,
+        current_payload: dict,
+        *,
+        skill_name: str,
+        scope: str,
+        strictness: str,
+        include_test_cases: bool,
+        include_logic: bool,
+    ) -> dict:
+        payload = self._normalize_draft_like_payload(current_payload)
+        payload.setdefault("schema_version", "draft")
+        payload["metadata"] = self._fill_metadata(payload.get("metadata"), skill_name)
+        if not include_logic:
+            payload["derived_logic"] = []
+        if not include_test_cases:
+            payload["test_cases"] = []
+        payload = self._fill_ids_and_defaults(payload, strictness=strictness)
+        if scope == "requirement":
+            payload["test_cases"] = payload.get("test_cases", [])
+        return payload
+
+    def _fill_metadata(self, metadata, skill_name: str) -> dict:
+        base = {}
+        if isinstance(metadata, dict):
+            base = dict(metadata)
+        now = datetime.now(timezone.utc).astimezone().isoformat()
+        base.setdefault("project_id", "demo")
+        base.setdefault("requirement_id", f"REQ-{uuid4().hex[:8].upper()}")
+        base.setdefault("source_type", "ai_suggested")
+        base.setdefault("source_uri", "")
+        base.setdefault("language", "zh-CN")
+        base.setdefault("generated_at", now)
+        base.setdefault("schema_source", f"suggest_final:{skill_name}")
+        return base
+
+    def _fill_ids_and_defaults(self, payload: dict, *, strictness: str) -> dict:
+        result = dict(payload)
+        source_facts = []
+        for idx, item in enumerate(result.get("source_facts", []) or [], 1):
+            if not isinstance(item, dict):
+                continue
+            normalized = dict(item)
+            normalized.setdefault("fact_id", f"F-{idx:03d}")
+            if not normalized.get("fact_type"):
+                normalized["fact_type"] = "feature"
+            if not normalized.get("text"):
+                normalized["text"] = normalized.get("name") or normalized.get("description") or normalized.get("content") or "Auto-filled fact"
+            normalized.setdefault("confidence", 0.7 if strictness != "strict" else 0.85)
+            source_facts.append(normalized)
+        result["source_facts"] = source_facts
+
+        derived_logic = []
+        for idx, item in enumerate(result.get("derived_logic", []) or [], 1):
+            if not isinstance(item, dict):
+                continue
+            normalized = dict(item)
+            normalized.setdefault("logic_id", f"L-{idx:03d}")
+            if not normalized.get("logic_type"):
+                normalized["logic_type"] = "mapping"
+            if not normalized.get("name"):
+                normalized["name"] = normalized.get("description") or normalized.get("logic") or "Auto-filled logic"
+            normalized.setdefault("source_fact_ids", [])
+            normalized.setdefault("confidence", 0.65 if strictness != "strict" else 0.8)
+            derived_logic.append(normalized)
+        result["derived_logic"] = derived_logic
+
+        test_cases = []
+        for idx, item in enumerate(result.get("test_cases", []) or [], 1):
+            if not isinstance(item, dict):
+                continue
+            normalized = dict(item)
+            normalized.setdefault("case_id", f"TC-{idx:03d}")
+            normalized.setdefault("title", normalized.get("scenario") or normalized.get("name") or "Auto-filled test case")
+            normalized.setdefault("test_level", "ui")
+            normalized.setdefault("priority", "P1")
+            normalized.setdefault("type", "positive")
+            normalized.setdefault("confidence", 0.6 if strictness != "strict" else 0.75)
+            test_cases.append(normalized)
+        result["test_cases"] = test_cases
+
+        return result
+
+    def _normalize_draft_like_payload(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            return {}
+        normalized = dict(payload)
+        if isinstance(normalized.get("metadata"), dict):
+            normalized["metadata"] = dict(normalized["metadata"])
+        if isinstance(normalized.get("source_facts"), list):
+            normalized["source_facts"] = [item for item in normalized["source_facts"] if isinstance(item, dict)]
+        if isinstance(normalized.get("derived_logic"), list):
+            normalized["derived_logic"] = [item for item in normalized["derived_logic"] if isinstance(item, dict)]
+        if isinstance(normalized.get("test_cases"), list):
+            normalized["test_cases"] = [item for item in normalized["test_cases"] if isinstance(item, dict)]
+        return normalized
+
+    def _diff_documents(self, current: dict, suggested: dict) -> list[dict]:
+        diffs: list[dict] = []
+
+        def walk(path: str, left, right):
+            if isinstance(left, dict) and isinstance(right, dict):
+                keys = sorted(set(left) | set(right))
+                for key in keys:
+                    next_path = f"{path}.{key}" if path else key
+                    if key not in left:
+                        diffs.append({"path": next_path, "change_type": "added", "source": "model", "after": right[key]})
+                    elif key not in right:
+                        diffs.append({"path": next_path, "change_type": "removed", "source": "system", "before": left[key]})
+                    else:
+                        walk(next_path, left[key], right[key])
+                return
+            if isinstance(left, list) and isinstance(right, list):
+                if len(left) != len(right):
+                    diffs.append({"path": path, "change_type": "updated", "source": "model", "before": left, "after": right})
+                    return
+                for idx, (l_item, r_item) in enumerate(zip(left, right)):
+                    walk(f"{path}[{idx}]", l_item, r_item)
+                return
+            if left != right:
+                change_type = "filled" if left in (None, "", [], {}) and right not in (None, "", [], {}) else "updated"
+                diffs.append({"path": path, "change_type": change_type, "source": "model", "before": left, "after": right})
+
+        walk("", current, suggested)
+        return diffs
+
+    def _remaining_gaps_from_document(self, document: dict) -> list[dict]:
+        gaps = []
+        metadata = document.get("metadata") if isinstance(document, dict) else None
+        if not isinstance(metadata, dict):
+            gaps.append({"path": "metadata", "severity": "high", "reason": "metadata missing"})
+        else:
+            for key in ["project_id", "requirement_id", "source_type", "source_uri", "language", "generated_at"]:
+                if not metadata.get(key):
+                    gaps.append({"path": f"metadata.{key}", "severity": "medium", "reason": f"{key} missing"})
+        if not document.get("source_facts"):
+            gaps.append({"path": "source_facts", "severity": "high", "reason": "source facts missing"})
+        if not document.get("derived_logic"):
+            gaps.append({"path": "derived_logic", "severity": "medium", "reason": "derived logic missing"})
+        if not document.get("test_cases"):
+            gaps.append({"path": "test_cases", "severity": "medium", "reason": "test cases missing"})
+        return gaps
+
+    def _suggestion_confidence(self, diff_summary, remaining_gaps, current, suggested) -> float:
+        base = 0.9
+        base -= min(0.4, len([d for d in diff_summary if d.get("change_type") in {"added", "updated", "removed"}]) * 0.03)
+        base -= min(0.4, len(remaining_gaps) * 0.05)
+        if not current:
+            base -= 0.1
+        if not suggested:
+            base = 0.0
+        return max(0.0, round(base, 2))
+
+    def _suggestion_notes(self, scope, strictness, include_test_cases, include_logic, remaining_gaps) -> list[str]:
+        notes = [f"scope={scope}", f"strictness={strictness}"]
+        if not include_test_cases:
+            notes.append("test cases were skipped")
+        if not include_logic:
+            notes.append("derived logic was skipped")
+        if remaining_gaps:
+            notes.append(f"remaining gaps: {len(remaining_gaps)}")
+        return notes
 
 
 __all__ = ["StructuringEngine"]

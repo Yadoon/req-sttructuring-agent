@@ -17,6 +17,7 @@ class StructuredConversationState(Enum):
     DRAFT_TEST = "draft_test"
     CONFIRM_TEST = "confirm_test"
     ARCHIVED = "archived"
+    CLOSED = "closed"
     EXTRACTING = "extracting"
     NEED_MORE_INFO = "need_more_info"
     COMPLETE = "complete"

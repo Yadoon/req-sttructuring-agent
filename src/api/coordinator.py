@@ -26,6 +26,7 @@ class SharedContext:
     round: int = 0
     last_user_input: str | None = None
     similar_cases: list[dict] = field(default_factory=list)
+    suggestion_cache: dict[str, dict] = field(default_factory=dict)
 
 
 class ConversationCoordinator:
@@ -54,6 +55,10 @@ class ConversationCoordinator:
     def archive(self) -> None:
         self.context.archive_state = "archived"
         self.set_stage("archived")
+
+    def close(self) -> None:
+        self.context.archive_state = "closed"
+        self.set_stage("closed")
 
     def confirm_requirement(self) -> None:
         details = requirement_confirmation_details(self.context.document)

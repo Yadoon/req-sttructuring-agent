@@ -5,6 +5,7 @@ import pytest
 from skills import SkillManager
 from retrieval import Retriever
 from structuring import StructuringEngine
+from structuring.schema import RequirementDraft
 
 
 class MockAIClient:
@@ -164,3 +165,104 @@ class TestStructuringEngine:
         result = engine.refine("补充完整信息", "礼包", existing)
         assert result["status"] == "complete"
         assert result["pending_items"] == []
+
+    def test_suggest_final_fills_metadata_and_ids(self, engine):
+        draft = RequirementDraft.model_validate(
+            {
+                "schema_version": "draft",
+                "activity": {"name": "每月签到礼包"},
+                "source_facts": [{"text": "每月签到礼包"}],
+                "derived_logic": [{"name": "签到后发放奖励"}],
+                "test_cases": [{"title": "签到成功", "priority": "P1", "type": "positive"}],
+            }
+        )
+
+        session = type(
+            "Session",
+            (),
+            {
+                "_coordinator": type(
+                    "Coordinator",
+                    (),
+                    {
+                        "context": type(
+                            "Context",
+                            (),
+                            {
+                                "session_id": "sess_demo",
+                                "stage": "draft_requirement",
+                                "skill_name": "gift_pack",
+                                "document": draft,
+                            },
+                        )(),
+                    },
+                )(),
+            },
+        )()
+
+        result = engine.suggest_final(session=session)
+
+        assert result["status"] == "suggested"
+        assert result["current_document"]["schema_version"] == "draft"
+        assert result["suggested_document"]["metadata"]["project_id"] == "demo"
+        assert result["suggested_document"]["source_facts"][0]["fact_id"].startswith("F-")
+        assert result["suggested_document"]["derived_logic"][0]["logic_id"].startswith("L-")
+        assert result["suggested_document"]["test_cases"][0]["case_id"].startswith("TC-")
+        assert result["suggestion_id"].startswith("sug_")
+
+    def test_apply_suggestion_merges_document(self, engine):
+        draft = RequirementDraft.model_validate(
+            {
+                "schema_version": "draft",
+                "activity": {"name": "每月签到礼包"},
+                "source_facts": [],
+                "derived_logic": [],
+                "test_cases": [],
+            }
+        )
+
+        session = type(
+            "Session",
+            (),
+            {
+                "_coordinator": type(
+                    "Coordinator",
+                    (),
+                    {
+                        "context": type(
+                            "Context",
+                            (),
+                            {
+                                "session_id": "sess_demo",
+                                "stage": "draft_requirement",
+                                "skill_name": "gift_pack",
+                                "document": draft,
+                            },
+                        )(),
+                        "_skill_manager": None,
+                    },
+                )(),
+            },
+        )()
+
+        suggested_document = {
+            "schema_version": "draft",
+            "metadata": {
+                "project_id": "demo",
+                "requirement_id": "REQ-123",
+                "source_type": "ai_suggested",
+                "source_uri": "",
+                "language": "zh-CN",
+                "generated_at": "2026-04-13T00:00:00+08:00",
+            },
+            "source_facts": [{"fact_id": "F-001", "fact_type": "feature", "text": "每月签到礼包", "confidence": 0.7}],
+            "derived_logic": [{"logic_id": "L-001", "logic_type": "mapping", "name": "签到后发放奖励", "confidence": 0.6}],
+            "test_cases": [{"case_id": "TC-001", "title": "签到成功", "test_level": "ui", "priority": "P1", "type": "positive", "confidence": 0.6}],
+        }
+
+        result = engine.apply_suggestion(session=session, suggested_document=suggested_document, suggestion_id="sug_demo")
+
+        assert result["status"] == "applied"
+        assert result["document"]["metadata"]["project_id"] == "demo"
+        assert result["document"]["source_facts"][0]["fact_id"] == "F-001"
+        assert session._coordinator.context.document.model_dump()["metadata"]["requirement_id"] == "REQ-123"

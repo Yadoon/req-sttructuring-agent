@@ -12,5 +12,8 @@ export const state = {
   loading: false,
   sessions: [],
   showArchived: false,
+  showClosed: false,
   archivedPanelCollapsed: false,
+  closedPanelCollapsed: false,
+  suggestionOnly: false,
 };

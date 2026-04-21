@@ -17,6 +17,7 @@
           </div>
           <div class="sidebar-actions">
             <button id="showArchivedBtn" class="ghost" type="button">显示归档</button>
+            <button id="showClosedBtn" class="ghost" type="button">显示已关闭</button>
             <button id="newSessionBtn" class="ghost" type="button">新会话</button>
           </div>
         </div>
@@ -33,6 +34,13 @@
           <div id="archivedPanel" class="archived-panel">
             <label class="field-label">已归档</label>
             <div id="archivedSessionList" class="session-list"></div>
+          </div>
+        </div>
+        <div class="sidebar-block closed-block">
+          <button id="toggleClosedPanelBtn" class="ghost archived-toggle" type="button">折叠已关闭</button>
+          <div id="closedPanel" class="archived-panel">
+            <label class="field-label">已关闭</label>
+            <div id="closedSessionList" class="session-list"></div>
           </div>
         </div>
       </aside>

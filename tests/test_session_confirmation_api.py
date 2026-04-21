@@ -206,6 +206,61 @@ def test_confirmation_endpoints_exist():
     assert resp.json()["status"] == "archived"
 
 
+def test_suggestion_endpoints_exist():
+    session_store.clear()
+    convo = _StubConversation()
+    convo.document = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "每月签到礼包"},
+            "source_facts": [{"text": "每月签到礼包"}],
+            "derived_logic": [{"name": "签到后发放奖励"}],
+            "test_cases": [{"title": "签到成功", "priority": "P1", "type": "positive"}],
+        }
+    )
+    session_store["sess_suggest"] = convo
+
+    resp = client.post("/sessions/sess_suggest/suggest-final")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["status"] == "suggested"
+    assert payload["suggested_document"]["metadata"]["project_id"] == "demo"
+    assert payload["suggested_document"]["source_facts"][0]["fact_id"].startswith("F-")
+
+    apply_resp = client.post(
+        "/sessions/sess_suggest/apply-suggestion",
+        json={"suggested_document": payload["suggested_document"]},
+    )
+    assert apply_resp.status_code == 200
+    apply_payload = apply_resp.json()
+    assert apply_payload["status"] == "applied"
+    assert apply_payload["document"]["metadata"]["project_id"] == "demo"
+
+
+def test_close_marks_session_closed_without_deleting_file(tmp_path):
+    session_store.clear()
+    from api import server as server_module
+
+    original_dir = server_module.session_data_dir
+    server_module.session_data_dir = tmp_path
+    try:
+        convo = _StubConversation()
+        convo.document = RequirementDraft.model_validate(
+            {
+                "schema_version": "draft",
+                "activity": {"name": "每月签到礼包"},
+            }
+        )
+        session_store["sess_close"] = convo
+
+        resp = client.post("/sessions/sess_close/close")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "closed"
+        assert (tmp_path / "sess_close.json").exists()
+    finally:
+        server_module.session_data_dir = original_dir
+
+
 def test_confirm_requirement_rejects_empty_draft_document():
     session_store.clear()
     convo = _StubConversation()

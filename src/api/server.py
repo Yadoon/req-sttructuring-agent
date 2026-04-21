@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from api.conversation_structured import StructuredConversation
 from api.errors import ConfirmationConflictError
+from api.session_persistence import load_all_sessions, save_session_payload, session_to_payload
 from ingestion.indexer import create_client, get_collection
 from retrieval import Retriever
 from skills import SkillManager
@@ -48,6 +49,7 @@ collection = get_collection(client, vs_cfg.get("collection", "planning_docs"))
 retriever = Retriever(collection, config.get("retrieval", {}))
 ai_client = LLMClient(config.get("ai", {}))
 engine = StructuringEngine(skill_manager, retriever, ai_client, config.get("structuring", {}))
+session_data_dir = Path(config.get("session_store", {}).get("persist_dir", "data/sessions"))
 
 app = FastAPI(title="req-structuring-agent", version="0.2.0")
 app.add_middleware(
@@ -59,6 +61,7 @@ app.add_middleware(
 )
 
 session_store: dict[str, StructuredConversation] = {}
+session_store.update(load_all_sessions(session_data_dir, engine, config.get("structuring", {}).get("max_rounds", 5)))
 
 
 @app.exception_handler(ConfirmationConflictError)
@@ -130,6 +133,46 @@ class SessionResponse(BaseModel):
 class SessionCloseResponse(BaseModel):
     session_id: str
     status: str
+
+
+class SuggestFinalRequest(BaseModel):
+    scope: str = "all"
+    strictness: str = "balanced"
+    include_test_cases: bool = True
+    include_logic: bool = True
+
+
+class SuggestFinalResponse(BaseModel):
+    session_id: str
+    status: str
+    current_stage: str
+    current_document: dict | None = None
+    suggested_document: dict | None = None
+    diff_summary: list[dict] = Field(default_factory=list)
+    remaining_gaps: list[dict] = Field(default_factory=list)
+    confidence: float | None = None
+    notes: list[str] = Field(default_factory=list)
+    needs_confirmation: bool = True
+    suggestion_id: str | None = None
+    llm_raw_response: str | None = None
+    llm_parse_error: str | None = None
+
+
+class ApplySuggestionRequest(BaseModel):
+    suggestion_id: str | None = None
+    suggested_document: dict | None = None
+
+
+class ApplySuggestionResponse(BaseModel):
+    session_id: str
+    status: str
+    current_stage: str
+    document: dict | None = None
+    diff_summary: list[dict] = Field(default_factory=list)
+    pending_items: list[PendingItem] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    llm_raw_response: str | None = None
+    llm_parse_error: str | None = None
 
 
 class EmptyActionRequest(BaseModel):
@@ -209,6 +252,7 @@ def create_session(req: SessionCreateRequest):
     convo = StructuredConversation(engine, config.get("structuring", {}).get("max_rounds", 5))
     session_store[session_id] = convo
     payload = convo.handle_input(req.text)
+    _persist_session(session_id, convo)
     return _session_response(session_id, payload, convo)
 
 
@@ -218,6 +262,7 @@ def send_session_message(session_id: str, req: SessionMessageRequest):
     if convo is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
     payload = convo.handle_input(req.text)
+    _persist_session(session_id, convo)
     return _session_response(session_id, payload, convo)
 
 
@@ -234,6 +279,14 @@ def close_session(session_id: str):
     convo = session_store.pop(session_id, None)
     if convo is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    coordinator = getattr(convo, "_coordinator", None)
+    if coordinator is not None and hasattr(coordinator, "close"):
+        coordinator.close()
+    elif coordinator is not None:
+        coordinator.context.archive_state = "closed"
+        if hasattr(coordinator, "set_stage"):
+            coordinator.set_stage("closed")
+    _persist_session(session_id, convo)
     return SessionCloseResponse(session_id=session_id, status="closed")
 
 
@@ -243,6 +296,7 @@ def confirm_requirement(session_id: str, req: EmptyActionRequest | None = None):
     if convo is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
     convo._coordinator.confirm_requirement()
+    _persist_session(session_id, convo)
     return SessionResponse(session_id=session_id, **_conversation_payload(convo))
 
 
@@ -252,6 +306,7 @@ def reopen_requirement(session_id: str, req: EmptyActionRequest | None = None):
     if convo is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
     convo._coordinator.reopen_requirement()
+    _persist_session(session_id, convo)
     return SessionResponse(session_id=session_id, **_conversation_payload(convo))
 
 
@@ -261,6 +316,7 @@ def confirm_test(session_id: str, req: EmptyActionRequest | None = None):
     if convo is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
     convo._coordinator.confirm_test()
+    _persist_session(session_id, convo)
     return SessionResponse(session_id=session_id, **_conversation_payload(convo))
 
 
@@ -270,6 +326,7 @@ def reopen_test(session_id: str, req: EmptyActionRequest | None = None):
     if convo is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
     convo._coordinator.reopen_test()
+    _persist_session(session_id, convo)
     return SessionResponse(session_id=session_id, **_conversation_payload(convo))
 
 
@@ -279,7 +336,78 @@ def archive_session(session_id: str, req: EmptyActionRequest | None = None):
     if convo is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
     convo._coordinator.archive()
+    _persist_session(session_id, convo)
     return SessionResponse(session_id=session_id, **_conversation_payload(convo))
+
+
+@app.post("/sessions/{session_id}/suggest-final", response_model=SuggestFinalResponse)
+def suggest_final(session_id: str, req: SuggestFinalRequest | None = None):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+
+    payload = req or SuggestFinalRequest()
+    try:
+        result = engine.suggest_final(
+            session=convo,
+            scope=payload.scope,
+            strictness=payload.strictness,
+            include_test_cases=payload.include_test_cases,
+            include_logic=payload.include_logic,
+        )
+        return SuggestFinalResponse(
+            session_id=session_id,
+            status=result.get("status", "suggested"),
+            current_stage=result.get("current_stage", _conversation_payload(convo)["status"]),
+            current_document=result.get("current_document"),
+            suggested_document=result.get("suggested_document"),
+            diff_summary=result.get("diff_summary", []),
+            remaining_gaps=result.get("remaining_gaps", []),
+            confidence=result.get("confidence"),
+            notes=result.get("notes", []),
+            needs_confirmation=result.get("needs_confirmation", True),
+            suggestion_id=result.get("suggestion_id"),
+            llm_raw_response=result.get("llm_raw_response"),
+            llm_parse_error=result.get("llm_parse_error"),
+        )
+    except Exception as e:
+        logger.error(f"API suggest-final error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/sessions/{session_id}/apply-suggestion", response_model=ApplySuggestionResponse)
+def apply_suggestion(session_id: str, req: ApplySuggestionRequest):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    if req.suggested_document is None and req.suggestion_id is None:
+        raise HTTPException(status_code=400, detail="suggested_document or suggestion_id is required")
+
+    try:
+        result = engine.apply_suggestion(
+            session=convo,
+            suggested_document=req.suggested_document,
+            suggestion_id=req.suggestion_id,
+        )
+        return ApplySuggestionResponse(
+            session_id=session_id,
+            status=result.get("status", "applied"),
+            current_stage=result.get("current_stage", _conversation_payload(convo)["status"]),
+            document=result.get("document"),
+            diff_summary=result.get("diff_summary", []),
+            pending_items=result.get("pending_items", []),
+            notes=result.get("notes", []),
+            llm_raw_response=result.get("llm_raw_response"),
+            llm_parse_error=result.get("llm_parse_error"),
+        )
+    except Exception as e:
+        logger.error(f"API apply-suggestion error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _persist_session(session_id: str, convo: StructuredConversation) -> None:
+    payload = session_to_payload(session_id, convo)
+    save_session_payload(session_data_dir / f"{session_id}.json", payload)
 
 
 def _session_response(session_id: str, payload: dict, convo: StructuredConversation) -> SessionResponse:

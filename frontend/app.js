@@ -2,7 +2,6 @@ import { requestJson } from "./api.js";
 import { state } from "./state.js";
 import {
   applyDraft,
-  clearDraft,
   loadSessions,
   loadUiState,
   saveSessions,
@@ -17,6 +16,7 @@ import {
   renderHistory,
   renderPendingItems,
   renderPayload,
+  renderSuggestionPanel,
   renderSessionList,
 } from "./renderers.js";
 import { getSessionActionEntry, isSessionAction } from "./actions.js";
@@ -32,9 +32,13 @@ const refs = {
   followupText: el("followupText"),
   sessionList: el("sessionList"),
   archivedSessionList: el("archivedSessionList"),
+  closedSessionList: el("closedSessionList"),
   archivedPanel: el("archivedPanel"),
+  closedPanel: el("closedPanel"),
   showArchivedBtn: el("showArchivedBtn"),
+  showClosedBtn: el("showClosedBtn"),
   toggleArchivedPanelBtn: el("toggleArchivedPanelBtn"),
+  toggleClosedPanelBtn: el("toggleClosedPanelBtn"),
   history: el("history"),
   result: el("result"),
   loadingMask: el("loadingMask"),
@@ -95,15 +99,23 @@ function deriveSessionTitle(text, skillName) {
 }
 
 function renderSessionCards() {
-  const { active, archived } = renderSessionList(state.sessions, state.sessionId, {
+  const { active, archived, closed } = renderSessionList(state.sessions, state.sessionId, {
     showArchived: state.showArchived,
     archivedPanelCollapsed: state.archivedPanelCollapsed,
+    showClosed: state.showClosed,
+    closedPanelCollapsed: state.closedPanelCollapsed,
   });
   refs.sessionList.innerHTML = active;
   refs.archivedSessionList.innerHTML = archived;
+  if (refs.closedSessionList) refs.closedSessionList.innerHTML = closed;
   refs.showArchivedBtn.textContent = state.showArchived ? "隐藏归档" : "显示归档";
+  refs.showClosedBtn.textContent = state.showClosed ? "隐藏已关闭" : "显示已关闭";
   refs.archivedPanel.classList.toggle("collapsed", state.archivedPanelCollapsed || !state.showArchived);
   refs.toggleArchivedPanelBtn.textContent = state.archivedPanelCollapsed ? "展开归档" : "折叠归档";
+  if (refs.closedPanel) {
+    refs.closedPanel.classList.toggle("collapsed", state.closedPanelCollapsed || !state.showClosed);
+    refs.toggleClosedPanelBtn.textContent = state.closedPanelCollapsed ? "展开已关闭" : "折叠已关闭";
+  }
 }
 
 function upsertSessionSummary(summary) {
@@ -169,6 +181,7 @@ function renderStructuredView(payload) {
   }
 
   const document = payload.document || payload.extraction?.document || payload.current_document || null;
+  const suggestedDocument = payload.suggested_document || null;
   const pendingItems = Array.isArray(payload.pending_items) ? payload.pending_items : [];
   const extraction = payload.extraction || {};
   const stage = String(payload.status || "");
@@ -181,6 +194,7 @@ function renderStructuredView(payload) {
   const actions = renderActionButtons(stage);
   const documentHtml = renderCurrentDocument(document, state.selectedPath);
   const pendingHtml = renderPendingItems(pendingItems, state.lastActionError);
+  const suggestionHtml = renderSuggestionPanel(suggestedDocument ? payload : null, state.suggestionOnly);
   const json = {
     ...payload,
     document,
@@ -203,6 +217,7 @@ function renderStructuredView(payload) {
         <div class="summary-subhead">current_document</div>
         ${documentHtml}
       </section>
+      ${suggestionHtml}
       <section class="summary-section result-panel">
         <div class="summary-subhead">field_detail</div>
         ${detailHtml}
@@ -315,6 +330,15 @@ function handleResultActionClick(event) {
     renderStructuredView(state.lastPayload);
     return;
   }
+  const suggestionAction = event.target.closest("[data-suggestion-action]");
+  if (suggestionAction) {
+    if (suggestionAction.dataset.suggestionAction === "toggle-suggestion-only") {
+      state.suggestionOnly = !state.suggestionOnly;
+      saveUiState({ suggestionOnly: state.suggestionOnly });
+      renderStructuredView(state.lastPayload);
+    }
+    return;
+  }
   const docTarget = event.target.closest("[data-doc-path]");
   if (docTarget) {
     state.selectedPath = docTarget.dataset.docPath || null;
@@ -324,6 +348,22 @@ function handleResultActionClick(event) {
   const sessionActionTarget = event.target.closest("[data-session-action]");
   if (!sessionActionTarget) return;
   const sessionActionName = sessionActionTarget.dataset.sessionAction;
+  if (sessionActionName === "suggest-final") {
+    invokeSuggestion().catch((err) => {
+      state.lastActionError = err?.payload || null;
+      renderStructuredView(state.lastPayload);
+      appendSystem(formatActionError(err));
+    });
+    return;
+  }
+  if (sessionActionName === "apply-suggestion") {
+    applySuggestion().catch((err) => {
+      state.lastActionError = err?.payload || null;
+      renderStructuredView(state.lastPayload);
+      appendSystem(formatActionError(err));
+    });
+    return;
+  }
   if (!isSessionAction(sessionActionName)) return;
   const entry = getSessionActionEntry(sessionActionName);
   if (!entry) return;
@@ -331,6 +371,61 @@ function handleResultActionClick(event) {
     state.lastActionError = err?.payload || null;
     renderStructuredView(state.lastPayload);
     appendSystem(formatActionError(err));
+  });
+}
+
+async function invokeSuggestion() {
+  await withLoading("生成补全候选中...", async () => {
+    if (!state.sessionId) {
+      appendSystem("请先选择一个会话。");
+      return;
+    }
+    const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/suggest-final`, {
+      method: "POST",
+      body: JSON.stringify({ scope: "all", strictness: "balanced", include_test_cases: true, include_logic: true }),
+    });
+    state.lastPayload = payload;
+    state.lastActionError = null;
+    updateHeader(payload);
+    renderStructuredView(payload);
+    appendSystem("已生成补全候选");
+    upsertSessionSummary({
+      sessionId: state.sessionId,
+      title: state.sessions.find((item) => item.sessionId === state.sessionId)?.title || state.sessionId,
+      status: payload.status,
+      skillName: payload.skill_name,
+      updatedAt: new Date().toISOString(),
+    });
+  });
+}
+
+async function applySuggestion() {
+  await withLoading("应用补全候选中...", async () => {
+    if (!state.sessionId) {
+      appendSystem("请先选择一个会话。");
+      return;
+    }
+    const suggestion = state.lastPayload?.suggested_document;
+    if (!suggestion) {
+      appendSystem("当前没有可应用的补全候选。");
+      return;
+    }
+    const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/apply-suggestion`, {
+      method: "POST",
+      body: JSON.stringify({ suggested_document: suggestion }),
+    });
+    state.lastPayload = payload;
+    state.lastActionError = null;
+    updateHeader(payload);
+    renderStructuredView(payload);
+    appendSystem("已应用补全候选");
+    upsertSessionSummary({
+      sessionId: state.sessionId,
+      title: state.sessions.find((item) => item.sessionId === state.sessionId)?.title || state.sessionId,
+      status: payload.status,
+      skillName: payload.skill_name,
+      updatedAt: new Date().toISOString(),
+    });
   });
 }
 
@@ -534,8 +629,11 @@ async function closeSession() {
     updateHeader(payload);
     renderStructuredView(payload);
     appendSystem(`会话 ${state.sessionId} 已关闭`);
-    clearDraft(state.sessionId);
-    state.sessions = state.sessions.filter((item) => item.sessionId !== state.sessionId);
+    state.sessions = state.sessions.map((item) =>
+      item.sessionId === state.sessionId
+        ? { ...item, status: "closed", archived: false, updatedAt: new Date().toISOString() }
+        : item
+    );
     saveSessions();
     renderSessionCards();
     resetSessionView();
@@ -568,12 +666,22 @@ function bindEvents() {
     saveUiState({ showArchived: state.showArchived });
     renderSessionCards();
   });
+  refs.showClosedBtn.addEventListener("click", () => {
+    state.showClosed = !state.showClosed;
+    saveUiState({ showClosed: state.showClosed });
+    renderSessionCards();
+  });
+  refs.result.addEventListener("click", handleResultActionClick);
   refs.toggleArchivedPanelBtn.addEventListener("click", () => {
     state.archivedPanelCollapsed = !state.archivedPanelCollapsed;
     saveUiState({ archivedPanelCollapsed: state.archivedPanelCollapsed });
     renderSessionCards();
   });
-  refs.result.addEventListener("click", handleResultActionClick);
+  refs.toggleClosedPanelBtn.addEventListener("click", () => {
+    state.closedPanelCollapsed = !state.closedPanelCollapsed;
+    saveUiState({ closedPanelCollapsed: state.closedPanelCollapsed });
+    renderSessionCards();
+  });
   refs.sessionList.addEventListener("click", handleSessionListClick);
   refs.archivedSessionList.addEventListener("click", handleSessionListClick);
   refs.initialText.addEventListener("input", () => writeDraft(state.sessionId || "__new__", { initialText: refs.initialText.value }));
@@ -589,11 +697,11 @@ function handleSessionListClick(event) {
   if (!session) return;
   if (deleteTarget) {
     event.stopPropagation();
-    state.sessions = state.sessions.map((item) =>
-      item.sessionId === sessionId ? { ...item, archived: !item.archived, updatedAt: new Date().toISOString() } : item
-    );
-    saveSessions();
-    renderSessionCards();
+    if (sessionId === state.sessionId) {
+      closeSession().catch((err) => appendSystem(err.message));
+    } else {
+      appendSystem("请先切换到当前会话，再执行关闭。");
+    }
     return;
   }
   switchSession(sessionId).catch((err) => appendSystem(err.message));
@@ -604,6 +712,9 @@ function init() {
   const persistedUi = loadUiState();
   state.showArchived = Boolean(persistedUi.showArchived);
   state.archivedPanelCollapsed = Boolean(persistedUi.archivedPanelCollapsed);
+  state.showClosed = Boolean(persistedUi.showClosed);
+  state.closedPanelCollapsed = Boolean(persistedUi.closedPanelCollapsed);
+  state.suggestionOnly = Boolean(persistedUi.suggestionOnly);
   if (refs.apiBase?.value) {
     state.apiBase = refs.apiBase.value.trim().replace(/\/$/, "") || state.apiBase;
   }
