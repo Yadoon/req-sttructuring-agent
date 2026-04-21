@@ -1,4 +1,4 @@
-from fastapi.testclient import TestClient
+﻿from fastapi.testclient import TestClient
 
 from api.coordinator import format_validation_error_details
 from api.server import app, session_store
@@ -21,7 +21,7 @@ class _StubConversation:
             "Context",
             (),
             {
-                "skill_name": "签到",
+                "skill_name": "绛惧埌",
                 "conversation_history": [],
                 "similar_cases": [],
                 "pending_items": [],
@@ -90,7 +90,7 @@ def test_session_response_exposes_pending_items():
     resp = client.get("/sessions/sess_test")
 
     assert resp.status_code == 200
-    payload = resp.json()
+    payload = resp.json().get("data", resp.json())
     assert "pending_items" in payload
     assert payload["pending_items"] == []
 
@@ -191,19 +191,19 @@ def test_confirmation_endpoints_exist():
     )
     resp = client.post("/sessions/sess_test/confirm-requirement")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "confirm_requirement"
+    assert resp.json()["data"]["status"] == "confirm_requirement"
     resp = client.post("/sessions/sess_test/reopen-requirement")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "draft_requirement"
+    assert resp.json()["data"]["status"] == "draft_requirement"
     resp = client.post("/sessions/sess_test/confirm-test")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "confirm_test"
+    assert resp.json()["data"]["status"] == "confirm_test"
     resp = client.post("/sessions/sess_test/reopen-test")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "draft_test"
+    assert resp.json()["data"]["status"] == "draft_test"
     resp = client.post("/sessions/sess_test/archive")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "archived"
+    assert resp.json()["data"]["status"] == "archived"
 
 
 def test_suggestion_endpoints_exist():
@@ -212,17 +212,17 @@ def test_suggestion_endpoints_exist():
     convo.document = RequirementDraft.model_validate(
         {
             "schema_version": "draft",
-            "activity": {"name": "每月签到礼包"},
-            "source_facts": [{"text": "每月签到礼包"}],
-            "derived_logic": [{"name": "签到后发放奖励"}],
-            "test_cases": [{"title": "签到成功", "priority": "P1", "type": "positive"}],
+            "activity": {"name": "姣忔湀绛惧埌绀煎寘"},
+            "source_facts": [{"text": "姣忔湀绛惧埌绀煎寘"}],
+            "derived_logic": [{"name": "绛惧埌鍚庡彂鏀惧鍔?"}],
+            "test_cases": [{"title": "绛惧埌鎴愬姛", "priority": "P1", "type": "positive"}],
         }
     )
     session_store["sess_suggest"] = convo
 
     resp = client.post("/sessions/sess_suggest/suggest-final")
     assert resp.status_code == 200
-    payload = resp.json()
+    payload = resp.json().get("data", resp.json())
     assert payload["status"] == "suggested"
     assert payload["suggested_document"]["metadata"]["project_id"] == "demo"
     assert payload["suggested_document"]["source_facts"][0]["fact_id"].startswith("F-")
@@ -232,9 +232,59 @@ def test_suggestion_endpoints_exist():
         json={"suggested_document": payload["suggested_document"]},
     )
     assert apply_resp.status_code == 200
-    apply_payload = apply_resp.json()
+    apply_payload = apply_resp.json().get("data", apply_resp.json())
     assert apply_payload["status"] == "applied"
     assert apply_payload["document"]["metadata"]["project_id"] == "demo"
+
+
+def test_session_response_exposes_latest_suggestion_id():
+    session_store.clear()
+    convo = _StubConversation()
+    convo.document = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "濮ｅ繑婀€缁涙儳鍩岀粈鐓庡瘶"},
+            "source_facts": [{"text": "濮ｅ繑婀€缁涙儳鍩岀粈鐓庡瘶"}],
+            "derived_logic": [{"name": "缁涙儳鍩岄崥搴″絺閺€鎯ь殯閸?"}],
+            "test_cases": [{"title": "缁涙儳鍩岄幋鎰", "priority": "P1", "type": "positive"}],
+        }
+    )
+    session_store["sess_latest"] = convo
+
+    suggest_resp = client.post("/sessions/sess_latest/suggest-final")
+    assert suggest_resp.status_code == 200
+    suggestion_id = suggest_resp.json()["data"]["suggestion_id"]
+
+    session_resp = client.get("/sessions/sess_latest")
+    assert session_resp.status_code == 200
+    payload = session_resp.json()["data"]
+    assert payload["latest_suggestion_id"] == suggestion_id
+    assert payload["latest_suggestion"]["suggestion_id"] == suggestion_id
+
+
+def test_apply_suggestion_rejects_missing_parameters():
+    session_store.clear()
+    session_store["sess_missing_apply"] = _StubConversation()
+
+    resp = client.post("/sessions/sess_missing_apply/apply-suggestion", json={})
+
+    assert resp.status_code == 200
+    assert resp.json()["code"] == 1001
+    assert resp.json()["message"] == "suggested_document or suggestion_id is required"
+
+
+def test_apply_suggestion_rejects_unknown_suggestion_id():
+    session_store.clear()
+    session_store["sess_unknown_apply"] = _StubConversation()
+
+    resp = client.post(
+        "/sessions/sess_unknown_apply/apply-suggestion",
+        json={"suggestion_id": "sug_missing"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["code"] == 1001
+    assert "not found" in resp.json()["message"]
 
 
 def test_close_marks_session_closed_without_deleting_file(tmp_path):
@@ -248,14 +298,14 @@ def test_close_marks_session_closed_without_deleting_file(tmp_path):
         convo.document = RequirementDraft.model_validate(
             {
                 "schema_version": "draft",
-                "activity": {"name": "每月签到礼包"},
+                "activity": {"name": "姣忔湀绛惧埌绀煎寘"},
             }
         )
         session_store["sess_close"] = convo
 
         resp = client.post("/sessions/sess_close/close")
         assert resp.status_code == 200
-        assert resp.json()["status"] == "closed"
+        assert resp.json()["data"]["status"] == "closed"
         assert (tmp_path / "sess_close.json").exists()
     finally:
         server_module.session_data_dir = original_dir
@@ -273,10 +323,10 @@ def test_confirm_requirement_rejects_empty_draft_document():
 
     resp = client.post("/sessions/sess_draft/confirm-requirement")
 
-    assert resp.status_code == 409
-    assert resp.json()["code"] == "document_not_confirmable"
+    assert resp.status_code == 200
+    assert resp.json()["code"] == 1007
     assert resp.json()["message"] == "document is not confirmable yet"
-    assert resp.json()["details"]
+    assert resp.json()["data"]["details"]
 
 
 def test_confirm_requirement_accepts_final_document():
@@ -303,7 +353,7 @@ def test_confirm_requirement_accepts_final_document():
     resp = client.post("/sessions/sess_final/confirm-requirement")
 
     assert resp.status_code == 200
-    assert resp.json()["status"] == "confirm_requirement"
+    assert resp.json()["data"]["status"] == "confirm_requirement"
 
 
 def test_confirm_requirement_accepts_requirement_draft_without_final_test_fields():
@@ -312,9 +362,9 @@ def test_confirm_requirement_accepts_requirement_draft_without_final_test_fields
     convo.document = RequirementDraft.model_validate(
         {
             "schema_version": "draft",
-            "activity": {"name": "每月签到礼包"},
-            "time": {"start": "每月1日 00:00:00", "end": "每月最后一天 23:59:59"},
-            "test_cases": [{"title": "重复签到", "expected": "仅一次签到成功", "tags": ["重复签到"]}],
+            "activity": {"name": "姣忔湀绛惧埌绀煎寘"},
+            "time": {"start": "姣忔湀1鏃?00:00:00", "end": "姣忔湀鏈€鍚庝竴澶?23:59:59"},
+            "test_cases": [{"title": "repeat check-in", "expected": "single success only", "tags": ["repeat check-in"]}],
         }
     )
     session_store["sess_confirmable_draft"] = convo
@@ -322,9 +372,9 @@ def test_confirm_requirement_accepts_requirement_draft_without_final_test_fields
     resp = client.post("/sessions/sess_confirmable_draft/confirm-requirement")
 
     assert resp.status_code == 200
-    payload = resp.json()
+    payload = resp.json().get("data", resp.json())
     assert payload["status"] == "confirm_requirement"
-    assert payload["document"]["activity"]["name"] == "每月签到礼包"
+    assert payload["document"]["activity"]["name"] == "姣忔湀绛惧埌绀煎寘"
 
 
 def test_confirm_test_rejects_unconfirmed_draft_document():
@@ -340,11 +390,11 @@ def test_confirm_test_rejects_unconfirmed_draft_document():
 
     resp = client.post("/sessions/sess_test_draft/confirm-test")
 
-    assert resp.status_code == 409
-    assert resp.json()["code"] == "document_not_confirmable"
+    assert resp.status_code == 200
+    assert resp.json()["code"] == 1007
     assert resp.json()["message"] == "document is not confirmable yet"
-    assert resp.json()["details"]
-    assert resp.json()["details"][0]["path"] == "metadata"
+    assert resp.json()["data"]["details"]
+    assert resp.json()["data"]["details"][0]["path"] == "metadata"
 
 
 def test_confirm_test_accepts_final_document():
@@ -371,7 +421,7 @@ def test_confirm_test_accepts_final_document():
     resp = client.post("/sessions/sess_test_final/confirm-test")
 
     assert resp.status_code == 200
-    assert resp.json()["status"] == "confirm_test"
+    assert resp.json()["data"]["status"] == "confirm_test"
 
 
 def test_confirm_test_materializes_confirmable_draft():
@@ -393,7 +443,7 @@ def test_confirm_test_materializes_confirmable_draft():
             "test_cases": [
                 {
                     "case_id": "TC-001",
-                    "title": "签到成功",
+                    "title": "绛惧埌鎴愬姛",
                     "test_level": "ui",
                     "priority": "P0",
                     "type": "positive",
@@ -414,7 +464,7 @@ def test_confirm_test_materializes_confirmable_draft():
     resp = client.post("/sessions/sess_test_confirmable_draft/confirm-test")
 
     assert resp.status_code == 200
-    payload = resp.json()
+    payload = resp.json().get("data", resp.json())
     assert payload["status"] == "confirm_test"
     assert payload["document"]["test_cases"][0]["case_id"] == "TC-001"
 
@@ -438,7 +488,7 @@ def test_confirmation_error_paths_use_pending_item_style():
             "test_cases": [
                 {
                     "case_id": "TC-001",
-                    "title": "签到成功",
+                    "title": "绛惧埌鎴愬姛",
                 }
             ],
         }
@@ -447,7 +497,14 @@ def test_confirmation_error_paths_use_pending_item_style():
 
     resp = client.post("/sessions/sess_error_path/confirm-test")
 
-    assert resp.status_code == 409
-    detail_paths = [item["path"] for item in resp.json()["details"]]
+    assert resp.status_code == 200
+    detail_paths = [item["path"] for item in resp.json()["data"]["details"]]
     assert "test_cases[0].test_level" in detail_paths
     assert "test_cases[0].confidence" in detail_paths
+
+
+
+
+
+
+

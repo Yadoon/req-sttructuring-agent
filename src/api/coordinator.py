@@ -27,6 +27,8 @@ class SharedContext:
     last_user_input: str | None = None
     similar_cases: list[dict] = field(default_factory=list)
     suggestion_cache: dict[str, dict] = field(default_factory=dict)
+    latest_suggestion_id: str | None = None
+    latest_suggestion: dict | None = None
 
 
 class ConversationCoordinator:

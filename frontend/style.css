@@ -324,6 +324,11 @@ button:disabled {
   color: var(--accent-2);
 }
 
+.summary-badge.candidate {
+  background: rgba(103, 214, 195, 0.16);
+  color: var(--accent);
+}
+
 .summary-badge.invalid {
   background: rgba(255, 122, 144, 0.14);
   color: var(--danger);
@@ -615,6 +620,210 @@ button:disabled {
   border: 1px solid rgba(148, 163, 184, 0.12);
 }
 
+.result-shell {
+  display: grid;
+  gap: 12px;
+}
+
+.result-summary-card {
+  position: relative;
+}
+
+.result-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.result-metric {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.result-metric span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.result-metric strong {
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(10px);
+  z-index: 80;
+}
+
+.modal-overlay.show {
+  display: flex;
+}
+
+.modal-card {
+  width: min(1120px, 100%);
+  max-height: min(90vh, 960px);
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 12px;
+  padding: 18px;
+  border-radius: 24px;
+  background: linear-gradient(180deg, rgba(7, 12, 24, 0.98), rgba(10, 16, 30, 0.98));
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: 0 30px 80px rgba(15, 23, 42, 0.42);
+  overflow: hidden;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal-head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.modal-body {
+  overflow: auto;
+  display: grid;
+  gap: 14px;
+  padding-right: 4px;
+}
+
+.modal-summary {
+  display: grid;
+  gap: 12px;
+}
+
+.modal-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.modal-panel {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 18px;
+  background: rgba(7, 12, 24, 0.66);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.modal-panel-current {
+  border-color: rgba(148, 163, 184, 0.16);
+  background: rgba(7, 12, 24, 0.58);
+}
+
+.modal-panel-candidate {
+  border-color: rgba(103, 214, 195, 0.26);
+  background: rgba(103, 214, 195, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(103, 214, 195, 0.05);
+}
+
+.modal-panel-candidate .modal-panel-head h3 {
+  color: var(--accent);
+}
+
+.modal-panel-current .modal-panel-head h3 {
+  color: var(--text);
+}
+
+.modal-details {
+  margin: 0;
+}
+
+.modal-details-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.modal-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.modal-panel-warning {
+  border-color: rgba(255, 193, 92, 0.24);
+  background: rgba(255, 193, 92, 0.06);
+}
+
+.modal-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal-panel-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.modal-panel-head span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.modal-subgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.modal-card-block {
+  display: grid;
+  gap: 10px;
+}
+
+.modal-list-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.modal-field {
+  display: grid;
+  gap: 3px;
+}
+
+.modal-field span {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.modal-field strong {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
 .legend-panel {
   margin-top: 10px;
 }
@@ -698,6 +907,34 @@ button:disabled {
   border-radius: 14px;
   padding: 10px 12px;
   background: rgba(15, 23, 42, 0.6);
+}
+
+@media (max-width: 960px) {
+  .result-summary-grid,
+  .modal-subgrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .modal-overlay {
+    padding: 12px;
+  }
+
+  .modal-card {
+    max-height: 94vh;
+    padding: 14px;
+    border-radius: 18px;
+  }
+
+  .result-summary-grid,
+  .modal-subgrid {
+    grid-template-columns: 1fr;
+  }
+
+  .result-metric strong {
+    font-size: 16px;
+  }
 }
 
 .raw-details summary {

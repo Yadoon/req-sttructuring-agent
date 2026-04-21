@@ -7,6 +7,7 @@ export const state = {
   apiBase: "http://127.0.0.1:8000",
   maxRounds: 20,
   lastPayload: null,
+  lastSuggestionId: null,
   lastActionError: null,
   currentDocument: null,
   selectedPath: null,
@@ -18,4 +19,5 @@ export const state = {
   closedPanelCollapsed: false,
   suggestionOnly: false,
   resultExpanded: false,
+  resultModalOpen: false,
 };

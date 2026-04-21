@@ -76,7 +76,7 @@ class LLMClient:
 
         logger.info("LLM client ready")
 
-    def chat(self, messages: list[dict], temperature: float = 0.3) -> str:
+    def chat(self, messages: list[dict], temperature: float = 0.3, max_tokens: int | None = None) -> str:
         start_time = time.time()
 
         full_prompt_log = ""
@@ -90,6 +90,8 @@ class LLMClient:
             "messages": messages,
             "temperature": temperature,
         }
+        if max_tokens is not None:
+            create_kwargs["max_tokens"] = max_tokens
         if self._supports_structured_outputs and getattr(self, "_structured_output_mode", "json_object") == "json_object":
             create_kwargs["response_format"] = {"type": "json_object"}
 
@@ -124,6 +126,7 @@ class LLMClient:
                         model=self._model,
                         messages=messages,
                         temperature=temperature,
+                        max_tokens=max_tokens,
                     )
                     duration_ms = round((time.time() - start_time) * 1000, 2)
                     content = response.choices[0].message.content or ""
@@ -165,6 +168,7 @@ class LLMClient:
         tool_description: str,
         tool_parameters: dict,
         temperature: float = 0.3,
+        max_tokens: int | None = None,
     ) -> LLMJSONTrace:
         logger.info(
             "LLM tool route requested: "
@@ -189,7 +193,7 @@ class LLMClient:
                 f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
                 f"tool={tool_name}"
             )
-            raw = self.chat(messages, temperature=temperature)
+            raw = self.chat(messages, temperature=temperature, max_tokens=max_tokens)
             try:
                 return LLMJSONTrace(parsed=self._parse_json_payload(raw), raw_response=raw)
             except json.JSONDecodeError as e:
@@ -217,6 +221,8 @@ class LLMClient:
             ],
             "tool_choice": {"type": "function", "function": {"name": tool_name}},
         }
+        if max_tokens is not None:
+            create_kwargs["max_tokens"] = max_tokens
         logger.info(
             "LLM tool route using tool schema: "
             f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
@@ -289,11 +295,11 @@ class LLMClient:
     def instructor_max_tokens(self) -> int:
         return int(getattr(self, "_instructor_max_tokens", 4096))
 
-    def extract_json(self, messages: list[dict], temperature: float = 0.1) -> dict:
-        return self.extract_json_with_trace(messages, temperature=temperature).parsed
+    def extract_json(self, messages: list[dict], temperature: float = 0.1, max_tokens: int | None = None) -> dict:
+        return self.extract_json_with_trace(messages, temperature=temperature, max_tokens=max_tokens).parsed
 
-    def extract_json_with_trace(self, messages: list[dict], temperature: float = 0.1) -> LLMJSONTrace:
-        raw = self.chat(messages, temperature=temperature)
+    def extract_json_with_trace(self, messages: list[dict], temperature: float = 0.1, max_tokens: int | None = None) -> LLMJSONTrace:
+        raw = self.chat(messages, temperature=temperature, max_tokens=max_tokens)
         try:
             return LLMJSONTrace(parsed=self._parse_json_payload(raw), raw_response=raw)
         except json.JSONDecodeError as e:

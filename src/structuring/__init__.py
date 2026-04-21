@@ -6,12 +6,14 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from loguru import logger
+from pydantic import BaseModel
 
 from structuring.agents import ExtractorAgent
 from structuring.llm_client import LLMJSONTrace
 from structuring.prompt import (
     build_extraction_prompt,
     build_refine_prompt,
+    build_suggestion_prompt,
     build_validation_prompt,
 )
 from structuring.protocol import (
@@ -147,34 +149,73 @@ class StructuringEngine:
         include_logic: bool = True,
     ) -> dict:
         context = getattr(getattr(session, "_coordinator", None), "context", None)
+        if context is None:
+            raise ValueError("session context not available")
         current_document = getattr(session, "document", None) or getattr(context, "document", None)
         skill_name = getattr(context, "skill_name", None) or "generic"
         current_payload = self._document_to_payload(current_document)
-        suggested_payload = self._build_suggested_document(
+        messages = build_suggestion_prompt(
             current_payload,
-            skill_name=skill_name,
             scope=scope,
             strictness=strictness,
             include_test_cases=include_test_cases,
             include_logic=include_logic,
+            session_id=getattr(context, "session_id", None),
+            current_stage=getattr(context, "stage", None),
+            skill_name=skill_name,
         )
+        trace = self._extract_json_trace(messages)
+        normalized = self._normalize_suggestion_payload(
+            current_payload,
+            trace.parsed if isinstance(trace.parsed, dict) else {},
+            raw_response=trace.raw_response,
+            parse_error=trace.parse_error,
+            scope=scope,
+            strictness=strictness,
+            include_test_cases=include_test_cases,
+            include_logic=include_logic,
+            skill_name=skill_name,
+        )
+        suggested_payload = normalized["suggested_document"]
         diff_summary = self._diff_documents(current_payload, suggested_payload)
         remaining_gaps = self._remaining_gaps_from_document(suggested_payload)
         confidence = self._suggestion_confidence(diff_summary, remaining_gaps, current_payload, suggested_payload)
+        suggestion_id = f"sug_{uuid4().hex[:12]}"
+        suggestion_payload = {
+            "suggestion_id": suggestion_id,
+            "scope": scope,
+            "strictness": strictness,
+            "status": normalized.get("status", "suggested"),
+            "current_document": current_payload,
+            "suggested_document": suggested_payload,
+            "diff_summary": diff_summary,
+            "remaining_gaps": remaining_gaps,
+            "confidence": confidence,
+            "notes": self._suggestion_notes(scope, strictness, include_test_cases, include_logic, remaining_gaps),
+            "assumptions": normalized.get("assumptions", []),
+            "created_at": datetime.now(timezone.utc).astimezone().isoformat(),
+            "llm_raw_response": trace.raw_response,
+            "llm_parse_error": trace.parse_error,
+        }
+        if not hasattr(context, "suggestion_cache") or getattr(context, "suggestion_cache", None) is None:
+            context.suggestion_cache = {}
+        context.suggestion_cache[suggestion_id] = suggestion_payload
+        context.latest_suggestion_id = suggestion_id
+        context.latest_suggestion = suggestion_payload
         return {
             "session_id": getattr(context, "session_id", None),
-            "status": "suggested" if suggested_payload else "empty",
+            "status": suggestion_payload["status"] if suggested_payload else "empty",
             "current_stage": getattr(context, "stage", "start"),
             "current_document": current_payload or None,
             "suggested_document": suggested_payload or None,
             "diff_summary": diff_summary,
             "remaining_gaps": remaining_gaps,
             "confidence": confidence,
-            "notes": self._suggestion_notes(scope, strictness, include_test_cases, include_logic, remaining_gaps),
+            "notes": suggestion_payload["notes"],
             "needs_confirmation": True,
-            "suggestion_id": f"sug_{uuid4().hex[:12]}",
-            "llm_raw_response": None,
-            "llm_parse_error": None,
+            "suggestion_id": suggestion_id,
+            "llm_raw_response": trace.raw_response,
+            "llm_parse_error": trace.parse_error,
         }
 
     def apply_suggestion(
@@ -187,16 +228,27 @@ class StructuringEngine:
         context = getattr(getattr(session, "_coordinator", None), "context", None)
         if context is None:
             raise ValueError("session context not available")
+        if not hasattr(context, "suggestion_cache") or getattr(context, "suggestion_cache", None) is None:
+            context.suggestion_cache = {}
         current_document = getattr(session, "document", None) or getattr(context, "document", None)
         current_payload = self._document_to_payload(current_document)
         if suggested_document is None:
-            raise ValueError("suggested_document is required")
+            if not suggestion_id:
+                raise ValueError("suggested_document or suggestion_id is required")
+            cached = getattr(context, "suggestion_cache", {}).get(suggestion_id)
+            if not cached:
+                raise ValueError(f"suggestion '{suggestion_id}' not found")
+            suggested_document = cached.get("suggested_document")
+        if not isinstance(suggested_document, dict):
+            suggested_document = self._document_to_payload(suggested_document)
         merged = merge_requirement_draft(current_document, suggested_document)
         context.document = merged
         if hasattr(session, "document"):
             session.document = merged
         if hasattr(session, "_coordinator"):
             session._coordinator.context.document = merged
+            session._coordinator.context.latest_suggestion_id = suggestion_id
+            session._coordinator.context.latest_suggestion = None
         diff_summary = self._diff_documents(current_payload, self._document_to_payload(merged))
         pending_items = []
         if hasattr(session, "_coordinator") and getattr(session._coordinator, "_skill_manager", None) is not None:
@@ -215,6 +267,68 @@ class StructuringEngine:
             "notes": [f"applied suggestion {suggestion_id}"] if suggestion_id else [],
             "llm_raw_response": None,
             "llm_parse_error": None,
+        }
+
+    def _normalize_suggestion_payload(
+        self,
+        current_payload: dict,
+        payload: dict,
+        *,
+        raw_response: str | None = None,
+        parse_error: str | None = None,
+        scope: str = "all",
+        strictness: str = "balanced",
+        include_test_cases: bool = True,
+        include_logic: bool = True,
+        skill_name: str = "generic",
+    ) -> dict:
+        payload = payload if isinstance(payload, dict) else {}
+        notes = [str(note) for note in payload.get("notes", []) if note is not None]
+        assumptions = [str(item) for item in payload.get("assumptions", []) if item is not None]
+        remaining_gaps = payload.get("remaining_gaps", [])
+        if not isinstance(remaining_gaps, list):
+            remaining_gaps = []
+
+        suggested_document = payload.get("suggested_document")
+        if suggested_document is None:
+            suggested_document = payload.get("document")
+        if suggested_document is None:
+            suggested_document = current_payload
+        if hasattr(suggested_document, "model_dump"):
+            suggested_document = suggested_document.model_dump(exclude_none=True)
+        if not isinstance(suggested_document, dict):
+            suggested_document = current_payload
+        if not self._looks_like_draft_payload(suggested_document):
+            suggested_document = current_payload
+        suggested_document = self._normalize_draft_like_payload(suggested_document)
+        suggested_document = self._coerce_suggestion_to_draft(
+            current_payload,
+            suggested_document,
+            skill_name=skill_name,
+            strictness=strictness,
+            scope=scope,
+            include_test_cases=include_test_cases,
+            include_logic=include_logic,
+        )
+
+        status = "suggested"
+        if parse_error:
+            notes.append(f"LLM parse error: {parse_error}")
+
+        if not notes:
+            notes = self._suggestion_notes(scope, strictness, include_test_cases, include_logic, remaining_gaps)
+
+        if not remaining_gaps:
+            remaining_gaps = self._remaining_gaps_from_document(suggested_document)
+
+        return {
+            "status": status,
+            "suggested_document": suggested_document,
+            "remaining_gaps": remaining_gaps,
+            "notes": notes,
+            "assumptions": assumptions,
+            "raw_response": raw_response,
+            "parse_error": parse_error,
         }
 
     def _build_context(
@@ -623,7 +737,7 @@ class StructuringEngine:
 
     def _extract_json_trace(self, messages: list[dict]) -> LLMJSONTrace:
         if hasattr(self._ai, "extract_json_with_trace"):
-            return self._ai.extract_json_with_trace(messages)
+            return self._ai.extract_json_with_trace(messages, max_tokens=8192)
         payload = self._ai.extract_json(messages)
         if isinstance(payload, dict):
             return LLMJSONTrace(parsed=payload, raw_response="", parse_error=None)
@@ -815,12 +929,64 @@ class StructuringEngine:
         if isinstance(normalized.get("metadata"), dict):
             normalized["metadata"] = dict(normalized["metadata"])
         if isinstance(normalized.get("source_facts"), list):
-            normalized["source_facts"] = [item for item in normalized["source_facts"] if isinstance(item, dict)]
+            normalized["source_facts"] = [item.model_dump(exclude_none=True) if hasattr(item, "model_dump") else item for item in normalized["source_facts"] if isinstance(item, (dict, BaseModel))]
         if isinstance(normalized.get("derived_logic"), list):
-            normalized["derived_logic"] = [item for item in normalized["derived_logic"] if isinstance(item, dict)]
+            normalized["derived_logic"] = [item.model_dump(exclude_none=True) if hasattr(item, "model_dump") else item for item in normalized["derived_logic"] if isinstance(item, (dict, BaseModel))]
         if isinstance(normalized.get("test_cases"), list):
-            normalized["test_cases"] = [item for item in normalized["test_cases"] if isinstance(item, dict)]
+            normalized["test_cases"] = [item.model_dump(exclude_none=True) if hasattr(item, "model_dump") else item for item in normalized["test_cases"] if isinstance(item, (dict, BaseModel))]
         return normalized
+
+    def _coerce_suggestion_to_draft(
+        self,
+        current_payload: dict,
+        suggested_payload: dict,
+        *,
+        skill_name: str,
+        strictness: str,
+        scope: str,
+        include_test_cases: bool,
+        include_logic: bool,
+    ) -> dict:
+        base = current_payload if isinstance(current_payload, dict) else {}
+        candidate = suggested_payload if isinstance(suggested_payload, dict) else {}
+        candidate = dict(candidate)
+        candidate.pop("atomic_action_plans", None)
+        candidate.pop("exception_rules", None)
+        try:
+            merged = merge_requirement_draft(base, candidate).model_dump(exclude_none=True)
+        except Exception:
+            merged = dict(base)
+        merged.setdefault("schema_version", "draft")
+        merged["metadata"] = self._fill_metadata(merged.get("metadata"), skill_name)
+        if not include_logic:
+            merged["derived_logic"] = []
+        if not include_test_cases:
+            merged["test_cases"] = []
+        merged = self._fill_ids_and_defaults(merged, strictness=strictness)
+        if scope == "requirement":
+            merged["test_cases"] = merged.get("test_cases", [])
+        return merged
+
+    @staticmethod
+    def _looks_like_draft_payload(payload: dict) -> bool:
+        if not isinstance(payload, dict):
+            return False
+        draft_keys = {
+            "schema_version",
+            "metadata",
+            "activity",
+            "checkin",
+            "time",
+            "eligibility",
+            "participation",
+            "exception_rules",
+            "data_requirements",
+            "source_facts",
+            "derived_logic",
+            "test_cases",
+            "atomic_action_plans",
+        }
+        return any(key in payload for key in draft_keys)
 
     def _diff_documents(self, current: dict, suggested: dict) -> list[dict]:
         diffs: list[dict] = []

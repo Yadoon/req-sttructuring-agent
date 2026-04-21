@@ -16,6 +16,8 @@ import {
   renderHistory,
   renderPendingItems,
   renderPayload,
+  renderSuggestionDiffSummary,
+  renderSuggestionRemainingGaps,
   renderSuggestionPanel,
   renderSessionList,
 } from "./renderers.js";
@@ -46,6 +48,10 @@ const refs = {
   refreshBtn: el("refreshBtn"),
   closeBtn: el("closeBtn"),
   newSessionBtn: el("newSessionBtn"),
+  resultModal: el("resultModal"),
+  resultModalBody: el("resultModalBody"),
+  resultModalTitle: el("resultModalTitle"),
+  closeResultModalBtn: el("closeResultModalBtn"),
 };
 
 const historyItems = [];
@@ -179,10 +185,12 @@ async function invokeSessionAction(path, loadingText, successMessage) {
       method: "POST",
     });
     state.lastPayload = payload;
+    state.lastSuggestionId = payload.latest_suggestion_id || null;
     state.lastActionError = null;
     state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
     updateHeader(payload);
     renderStructuredView(payload);
+    openResultModal();
     appendSystem(successMessage);
     upsertSessionSummary({
       sessionId: state.sessionId,
@@ -200,7 +208,8 @@ function normalizeStatus(stage) {
 
 function renderStructuredView(payload) {
   if (!payload) {
-    refs.result.innerHTML = renderPayload({ hint: "请先输入需求文档并创建会话。页面会直接展示服务端返回的 JSON。" });
+    refs.result.innerHTML = renderResultSummary(null);
+    closeResultModal();
     return;
   }
 
@@ -209,6 +218,7 @@ function renderStructuredView(payload) {
   const pendingItems = filterPendingItems(Array.isArray(payload.pending_items) ? payload.pending_items : []);
   const extraction = payload.extraction || {};
   const stage = String(payload.status || "");
+  const resultMeta = buildResultMeta(payload, pendingItems, suggestedDocument);
   window.__REQ_STAGE__ = stage;
   window.__REQ_PENDING_PATHS__ = pendingItems.map((item) => item?.path).filter(Boolean);
   lastPendingPaths = pendingItems.map((item) => item?.path).filter(Boolean);
@@ -216,57 +226,182 @@ function renderStructuredView(payload) {
   lastDocumentPaths = collectDocumentPaths(document);
   const title = payload.message || normalizeStatus(stage) || "session";
   const actions = renderActionButtons(stage);
-  const documentHtml = renderCurrentDocument(document, state.selectedPath);
-  const pendingHtml = renderPendingItems(pendingItems, state.lastActionError);
-  const suggestionHtml = renderSuggestionPanel(suggestedDocument ? payload : null, state.suggestionOnly);
-  const json = {
-    ...payload,
-    document,
-  };
-  const extractionHtml = renderPayload(extraction);
-  const detailHtml = renderSelectedFieldDetail(document, pendingItems, state.selectedPath, stage);
-  const legendHtml = renderLegend();
-  const expanded = Boolean(state.resultExpanded);
+  refs.result.innerHTML = renderResultSummary(resultMeta, title, stage, actions);
+  renderResultModal(payload, resultMeta);
+}
 
-  refs.result.innerHTML = `
-    <section class="summary-section">
+function buildResultMeta(payload, pendingItems, suggestedDocument) {
+  const conflicts = pendingItems.filter((item) => normalizePendingQuality(item?.quality) === "conflicting").length;
+  const requireHuman = pendingItems.filter((item) => normalizePendingQuality(item?.quality) !== "clear").length;
+  const totalPending = Array.isArray(payload.pending_items) ? payload.pending_items.length : 0;
+  const completion = payload.completion ?? payload.progress ?? (payload.status === "complete" ? 100 : suggestedDocument ? 85 : pendingItems.length ? 55 : 75);
+  return {
+    completion,
+    canConfirm: Boolean(payload.can_confirm ?? payload.needs_confirmation === false ?? payload.status === "complete"),
+    humanCount: requireHuman,
+    pendingCount: totalPending,
+    conflictCount: conflicts,
+    confidence: payload.confidence ?? payload.suggestion_confidence ?? null,
+    candidate: Boolean(suggestedDocument),
+    stage: String(payload.status || "unknown"),
+  };
+}
+
+function renderResultSummary(meta, title = "session", stage = "unknown", actions = "") {
+  const cards = meta
+    ? `
+      <div class="result-summary-grid">
+        <div class="result-metric"><span>完成度</span><strong>${escapeHtml(String(meta.completion ?? "-"))}%</strong></div>
+        <div class="result-metric"><span>可确认</span><strong>${meta.canConfirm ? "是" : "否"}</strong></div>
+        <div class="result-metric"><span>待人工</span><strong>${escapeHtml(String(meta.humanCount ?? 0))}</strong></div>
+        <div class="result-metric"><span>pending</span><strong>${escapeHtml(String(meta.pendingCount ?? 0))}</strong></div>
+        <div class="result-metric"><span>冲突</span><strong>${escapeHtml(String(meta.conflictCount ?? 0))}</strong></div>
+        <div class="result-metric"><span>置信度</span><strong>${meta.confidence === null || meta.confidence === undefined ? "-" : escapeHtml(String(meta.confidence))}</strong></div>
+      </div>
+    `
+    : `<div class="summary-note">暂无结果。请先输入需求文档并创建会话。</div>`;
+  return `
+    <section class="summary-section result-summary-card">
       <div class="summary-head">
-        <span class="summary-badge ${stage === "invalid" ? "invalid" : stage === "complete" ? "complete" : "pending"}">${escapeHtml(title)}</span>
+        <span class="summary-badge ${stage === "invalid" ? "invalid" : stage === "complete" ? "complete" : meta?.candidate ? "candidate" : "pending"}">${escapeHtml(title)}</span>
         <span class="summary-muted">当前状态：${escapeHtml(stage || "unknown")}</span>
       </div>
-      ${actions}
-    </section>
-    ${legendHtml}
-    <details class="result-details" ${expanded ? "open" : ""}>
-      <summary class="result-details-summary">
-        <span>展开完整结果</span>
-        <span class="result-details-hint">${expanded ? "收起" : "查看 current_document / pending / raw JSON"}</span>
-      </summary>
-      <div class="result-grid">
-        <section class="summary-section result-panel">
-          <div class="summary-subhead">current_document</div>
-          ${documentHtml}
-        </section>
-        ${suggestionHtml}
-        <section class="summary-section result-panel">
-          <div class="summary-subhead">field_detail</div>
-          ${detailHtml}
-        </section>
-        <section class="summary-section result-panel">
-          <div class="summary-subhead">pending_items</div>
-          ${pendingHtml}
-        </section>
-        <section class="summary-section result-panel">
-          <div class="summary-subhead">extraction</div>
-          ${extractionHtml}
-        </section>
-        <section class="summary-section result-panel">
-          <div class="summary-subhead">原始响应</div>
-          ${renderPayload(json)}
-        </section>
+      ${cards}
+      <div class="summary-actions summary-actions-inline">
+        ${actions}
+        <button class="ghost" type="button" data-result-action="open-result-details">查看详情</button>
       </div>
-    </details>
+    </section>
   `;
+}
+
+function renderResultModal(payload, meta) {
+  if (!refs.resultModal || !refs.resultModalBody) return;
+  const currentDocument = payload.current_document || payload.document || payload.extraction?.document || null;
+  const suggestedDocument = payload.suggested_document || null;
+  const pendingItems = filterPendingItems(Array.isArray(payload.pending_items) ? payload.pending_items : []);
+  const currentDocumentHtml = renderCurrentDocument(currentDocument, state.selectedPath);
+  const candidateDocumentHtml = suggestedDocument ? renderSuggestionPanel(payload, state.suggestionOnly) : `<div class="summary-note">?????? final?</div>`;
+  refs.resultModalTitle.textContent = meta?.candidate ? "???? ? ?? final" : "????";
+  refs.resultModalBody.innerHTML = `
+    <div class="modal-summary">
+      <div class="result-summary-grid">
+        <div class="result-metric"><span>???</span><strong>${escapeHtml(String(meta?.completion ?? "-"))}%</strong></div>
+        <div class="result-metric"><span>???</span><strong>${meta?.canConfirm ? "?" : "?"}</strong></div>
+        <div class="result-metric"><span>???</span><strong>${escapeHtml(String(meta?.humanCount ?? 0))}</strong></div>
+        <div class="result-metric"><span>pending</span><strong>${escapeHtml(String(meta?.pendingCount ?? 0))}</strong></div>
+        <div class="result-metric"><span>??</span><strong>${escapeHtml(String(meta?.conflictCount ?? 0))}</strong></div>
+        <div class="result-metric"><span>???</span><strong>${meta?.confidence === null || meta?.confidence === undefined ? "-" : escapeHtml(String(meta.confidence))}</strong></div>
+      </div>
+    </div>
+    <div class="modal-panel modal-panel-warning">
+      <div class="modal-panel-head"><h3>?????</h3><span>${escapeHtml(String(pendingItems.length))}</span></div>
+      <div class="summary-note">???????????????????????????</div>
+      ${renderPendingItems(pendingItems, state.lastActionError)}
+    </div>
+    <div class="modal-nav">
+      <button type="button" class="ghost" data-modal-jump="current">????</button>
+      <button type="button" class="ghost" data-modal-jump="candidate">?? final</button>
+      <button type="button" class="ghost" data-modal-jump="diff">??</button>
+      <button type="button" class="ghost" data-modal-jump="gaps">??</button>
+    </div>
+    <section id="modal-current" class="modal-panel modal-panel-current">
+      <div class="modal-panel-head"><h3>????</h3><span>current_document</span></div>
+      ${currentDocumentHtml}
+    </section>
+    <section id="modal-candidate" class="modal-panel modal-panel-candidate">
+      <div class="modal-panel-head"><h3>?? final</h3><span>${suggestedDocument ? "suggested_document" : "????"}</span><span class="summary-pill">???</span></div>
+      ${candidateDocumentHtml}
+    </section>
+    <section id="modal-diff" class="modal-panel">
+      <div class="modal-panel-head"><h3>??</h3><span>${escapeHtml(String(Array.isArray(payload.diff_summary) ? payload.diff_summary.length : 0))}</span></div>
+      ${renderSuggestionDiffSummary(Array.isArray(payload.diff_summary) ? payload.diff_summary : [])}
+    </section>
+    <section id="modal-gaps" class="modal-panel">
+      <div class="modal-panel-head"><h3>??</h3><span>${escapeHtml(String(Array.isArray(payload.remaining_gaps) ? payload.remaining_gaps.length : 0))}</span></div>
+      ${renderSuggestionRemainingGaps(Array.isArray(payload.remaining_gaps) ? payload.remaining_gaps : [])}
+    </section>
+  `;
+  refs.resultModal.classList.toggle("show", state.resultModalOpen);
+  refs.resultModal.setAttribute("aria-hidden", state.resultModalOpen ? "false" : "true");
+}
+
+function handleResultModalClick(event) {
+  const jumpTarget = event.target.closest("[data-modal-jump]");
+  if (jumpTarget) {
+    const sectionId = `modal-${jumpTarget.dataset.modalJump || ""}`;
+    const section = refs.resultModalBody?.querySelector(`#${CSS.escape(sectionId)}`);
+    if (section) section.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  if (event.target === refs.resultModal) {
+    closeResultModal();
+  }
+}
+
+function renderModalFactsAndLogic(document) {
+  const facts = Array.isArray(document?.source_facts) ? document.source_facts : [];
+  const logic = Array.isArray(document?.derived_logic) ? document.derived_logic : [];
+  return `
+    <div class="modal-subgrid">
+      <div class="modal-card-block">
+        <div class="summary-subhead">source_facts</div>
+        ${facts.length ? facts.map((item) => renderModalListItem(item, ["fact_id", "fact_type", "text", "confidence"])).join("") : `<div class="summary-note">暂无 source_facts。</div>`}
+      </div>
+      <div class="modal-card-block">
+        <div class="summary-subhead">derived_logic</div>
+        ${logic.length ? logic.map((item) => renderModalListItem(item, ["logic_id", "logic_type", "name", "source_fact_ids", "confidence"])).join("") : `<div class="summary-note">暂无 derived_logic。</div>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderModalTestCases(document) {
+  const cases = Array.isArray(document?.test_cases) ? document.test_cases : [];
+  return cases.length
+    ? cases.map((item) => renderModalListItem(item, ["case_id", "title", "priority", "type", "linked_logic_ids"])).join("")
+    : `<div class="summary-note">暂无 test_cases。</div>`;
+}
+
+function renderModalAtomicPlans(document) {
+  const plans = Array.isArray(document?.atomic_action_plans) ? document.atomic_action_plans : [];
+  return plans.length
+    ? plans.map((item) => renderModalListItem(item, ["plan_id", "title", "case_id", "start_state", "entry_point"])).join("")
+    : `<div class="summary-note">暂无 atomic_action_plans。</div>`;
+}
+
+function renderModalListItem(item, fields) {
+  if (!item || typeof item !== "object") return "";
+  const lines = fields
+    .map((field) => {
+      const value = item[field];
+      if (value === null || value === undefined || value === "") return "";
+      const rendered = Array.isArray(value) || typeof value === "object" ? JSON.stringify(value) : String(value);
+      return `<div class="modal-field"><span>${escapeHtml(field)}</span><strong>${escapeHtml(rendered)}</strong></div>`;
+    })
+    .filter(Boolean)
+    .join("");
+  return `
+    <article class="modal-list-item">
+      ${lines}
+    </article>
+  `;
+}
+
+function openResultModal() {
+  if (!refs.resultModal) return;
+  state.resultModalOpen = true;
+  refs.resultModal.classList.add("show");
+  refs.resultModal.setAttribute("aria-hidden", "false");
+  if (refs.resultModalBody) refs.resultModalBody.scrollTop = 0;
+  refs.closeResultModalBtn?.focus?.();
+}
+
+function closeResultModal() {
+  if (!refs.resultModal) return;
+  state.resultModalOpen = false;
+  refs.resultModal.classList.remove("show");
+  refs.resultModal.setAttribute("aria-hidden", "true");
 }
 
 function filterPendingItems(items) {
@@ -347,6 +482,13 @@ function renderSelectedFieldDetail(document, pendingItems, selectedPath, stage) 
 }
 
 function handleResultActionClick(event) {
+  const resultAction = event.target.closest("[data-result-action]");
+  if (resultAction) {
+    if (resultAction.dataset.resultAction === "open-result-details") {
+      openResultModal();
+    }
+    return;
+  }
   const detailAction = event.target.closest("[data-detail-action]");
   if (detailAction) {
     const detailActionName = detailAction.dataset.detailAction;
@@ -422,6 +564,7 @@ async function invokeSuggestion() {
       body: JSON.stringify({ scope: "all", strictness: "balanced", include_test_cases: true, include_logic: true }),
     });
     state.lastPayload = payload;
+    state.lastSuggestionId = payload.latest_suggestion_id || payload.suggestion_id || null;
     state.lastActionError = null;
     updateHeader(payload);
     renderStructuredView(payload);
@@ -442,16 +585,17 @@ async function applySuggestion() {
       appendSystem("请先选择一个会话。");
       return;
     }
-    const suggestion = state.lastPayload?.suggested_document;
-    if (!suggestion) {
+    const suggestionId = state.lastSuggestionId || state.lastPayload?.suggestion_id || null;
+    if (!suggestionId) {
       appendSystem("当前没有可应用的补全候选。");
       return;
     }
     const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/apply-suggestion`, {
       method: "POST",
-      body: JSON.stringify({ suggested_document: suggestion }),
+      body: JSON.stringify({ suggestion_id: suggestionId }),
     });
     state.lastPayload = payload;
+    state.lastSuggestionId = null;
     state.lastActionError = null;
     updateHeader(payload);
     renderStructuredView(payload);
@@ -576,6 +720,7 @@ async function sendMessage() {
 
       state.sessionId = payload.session_id;
       state.lastPayload = payload;
+      state.lastSuggestionId = payload.latest_suggestion_id || null;
       state.lastActionError = null;
       state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
       updateHeader(payload);
@@ -603,6 +748,7 @@ async function sendMessage() {
     });
 
     state.lastPayload = payload;
+    state.lastSuggestionId = payload.latest_suggestion_id || null;
     state.lastActionError = null;
     state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
     updateHeader(payload);
@@ -681,6 +827,7 @@ async function switchSession(sessionId) {
     const payload = await requestJson(`${state.apiBase}/sessions/${sessionId}`);
     state.sessionId = sessionId;
     state.lastPayload = payload;
+    state.lastSuggestionId = payload.latest_suggestion_id || null;
     state.lastActionError = null;
     state.maxRounds = payload.max_rounds ?? state.maxRounds ?? 20;
     updateHeader(payload);
@@ -697,6 +844,13 @@ function bindEvents() {
   refs.refreshBtn.addEventListener("click", () => refreshSession().catch((err) => appendSystem(err.message)));
   refs.closeBtn.addEventListener("click", () => closeSession().catch((err) => appendSystem(err.message)));
   refs.newSessionBtn.addEventListener("click", () => resetSessionView());
+  refs.closeResultModalBtn?.addEventListener("click", () => closeResultModal());
+  refs.resultModal?.addEventListener("click", handleResultModalClick);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.resultModalOpen) {
+      closeResultModal();
+    }
+  });
   refs.showArchivedBtn.addEventListener("click", () => {
     state.showArchived = !state.showArchived;
     saveUiState({ showArchived: state.showArchived });

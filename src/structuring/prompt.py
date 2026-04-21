@@ -75,6 +75,81 @@ def build_atomic_action_plan_tool_spec() -> dict:
     }
 
 
+def build_suggestion_prompt(
+    document: dict,
+    *,
+    scope: str = "all",
+    strictness: str = "balanced",
+    include_test_cases: bool = True,
+    include_logic: bool = True,
+    session_id: str | None = None,
+    current_stage: str | None = None,
+    skill_name: str | None = None,
+) -> list[dict]:
+    context = PromptContext(
+        skill_name=skill_name or "generic",
+        skill_spec={},
+        current_document=document,
+        pending_items=[],
+        conversation_history=[],
+        similar_cases=[],
+    )
+    system = [
+        "You are a final-schema completion engine.",
+        "Complete the provided draft document in one pass.",
+        "Do not ask follow-up questions.",
+        "Do not invent facts.",
+        "Keep the output aligned with the existing final schema.",
+        "Use the provided draft document as the primary source of truth.",
+        "If a field is uncertain, keep it out of the main document and explain it in remaining_gaps.",
+        "Return only valid JSON.",
+        "Keep the response concise and schema-only.",
+        "Use short field values where possible.",
+        "Do not repeat the input document verbatim.",
+        "Limit test_cases to at most 5 items.",
+        "Limit atomic_action_plans to at most 3 items.",
+        "If a list is long, keep only the most important entries and summarize the rest in notes or remaining_gaps.",
+        f"scope: {scope}",
+        f"strictness: {strictness}",
+        f"include_test_cases: {include_test_cases}",
+        f"include_logic: {include_logic}",
+    ]
+    if session_id:
+        system.append(f"session_id: {session_id}")
+    if current_stage:
+        system.append(f"current_stage: {current_stage}")
+
+    user_payload = {
+        "document": document,
+        "scope": scope,
+        "strictness": strictness,
+        "include_test_cases": include_test_cases,
+        "include_logic": include_logic,
+    }
+    if session_id:
+        user_payload["session_id"] = session_id
+    if current_stage:
+        user_payload["current_stage"] = current_stage
+
+    user = (
+        "Complete the draft document into a final candidate.\n"
+        "Do not change confirmed facts unless the draft itself is inconsistent.\n"
+        "Keep the output schema-compatible with the provided draft.\n"
+        "Prefer concise labels and summaries over long prose.\n"
+        "Do not expand every field to maximal detail if the information is already clear.\n"
+        "Return JSON with the following top-level keys when possible:\n"
+        "- status\n"
+        "- suggested_document\n"
+        "- diff_summary\n"
+        "- remaining_gaps\n"
+        "- confidence\n"
+        "- notes\n"
+        "- assumptions\n\n"
+        f"{json.dumps(user_payload, ensure_ascii=False, indent=2)}"
+    )
+    return [{"role": "system", "content": "\n".join(system)}, {"role": "user", "content": user}]
+
+
 def build_extraction_prompt_legacy(
     user_input: str,
     skill: dict,
@@ -356,6 +431,7 @@ __all__ = [
     "build_extraction_prompt",
     "build_extraction_prompt_legacy",
     "build_extraction_tool_spec",
+    "build_suggestion_prompt",
     "build_requirement_patch_prompt",
     "build_requirement_patch_tool_spec",
     "build_atomic_action_plan_prompt",

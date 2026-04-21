@@ -156,6 +156,14 @@ export function renderSuggestionPanel(suggestion, onlyChanges = false) {
   `;
 }
 
+export function renderSuggestionDiffSummary(diffSummary) {
+  return renderDiffSummary(Array.isArray(diffSummary) ? diffSummary : []);
+}
+
+export function renderSuggestionRemainingGaps(remainingGaps) {
+  return renderRemainingGaps(Array.isArray(remainingGaps) ? remainingGaps : []);
+}
+
 function renderSuggestionDocument(document, diffSummary, mode, onlyChanges) {
   if (!document) {
     return `<div class="summary-note">暂无内容。</div>`;
