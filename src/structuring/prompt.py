@@ -21,6 +21,90 @@ class SuggestionToolResult(BaseModel):
     suggested_document: dict
 
 
+class BackfillTestCasesToolResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_patch: "BackfillPatchDraft"
+
+
+class BackfillPreconditionDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    scope: str
+    value: str
+
+
+class BackfillTestStepDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    action: str
+    target: str | None = None
+    expected: str | None = None
+
+
+class BackfillTestAssertionDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    target: str | None = None
+    expected_value: str | None = None
+
+
+class BackfillTestCaseDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    case_id: str | None = None
+    title: str
+    test_level: str
+    type: str
+    preconditions: list[BackfillPreconditionDraft] = Field(default_factory=list)
+    steps: list[BackfillTestStepDraft] = Field(default_factory=list)
+    assertions: list[BackfillTestAssertionDraft] = Field(default_factory=list)
+
+
+class BackfillRouteStepDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    action: str
+    target: str | None = None
+    expected: str | None = None
+    condition: str | None = None
+
+
+class BackfillBranchRuleDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    when: str
+    then: str
+
+
+class BackfillAtomicActionPlanDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str | None = None
+    case_id: str | None = None
+    title: str
+    route_steps: list[BackfillRouteStepDraft] = Field(default_factory=list)
+    branch_rules: list[BackfillBranchRuleDraft] = Field(default_factory=list)
+    expected_outcomes: list[str] = Field(default_factory=list)
+
+
+class BackfillPatchDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    test_cases: list[BackfillTestCaseDraft] = Field(default_factory=list)
+    atomic_action_plans: list[BackfillAtomicActionPlanDraft] = Field(default_factory=list)
+
+
+BackfillTestCaseDraft.model_rebuild()
+BackfillAtomicActionPlanDraft.model_rebuild()
+BackfillPatchDraft.model_rebuild()
+BackfillTestCasesToolResult.model_rebuild()
+
+
 def build_extraction_prompt(
     context: PromptContext | str,
     skill: dict | None = None,
@@ -149,6 +233,60 @@ def build_suggestion_tool_spec() -> dict:
         "description": "Generate a complete candidate requirement document. Return only suggested_document; the backend completes and validates it.",
         "parameters": schema,
     }
+
+
+def build_backfill_test_cases_tool_spec() -> dict:
+    schema = deepcopy(BackfillTestCasesToolResult.model_json_schema())
+    schema.pop("title", None)
+    return {
+        "name": "backfill_test_cases",
+        "description": "Generate a minimal incremental patch. Return only document_patch with new test cases and matching atomic action plans.",
+        "parameters": schema,
+    }
+
+
+def build_backfill_test_cases_prompt(
+    current_document: dict,
+    *,
+    count: int = 3,
+    strictness: str = "balanced",
+    include_logic: bool = True,
+    session_id: str | None = None,
+    current_stage: str | None = None,
+    skill_name: str | None = None,
+) -> list[dict]:
+    system = [
+        "You are a test case backfill engine.",
+        "Return only the tool call for backfill_test_cases.",
+        "Return only document_patch.",
+        "Use the existing draft as the source of truth.",
+        "Treat the output as a patch, not a full document.",
+        "Only add new items inside document_patch.test_cases and document_patch.atomic_action_plans.",
+        "Do not modify existing items.",
+        "Do not invent extra sections, explanation text, or wrapper keys.",
+        "Return document_patch as a JSON object, not a JSON string.",
+        "Do not wrap arrays or objects in quotes.",
+        "Use standard JSON escaping for any quotation marks inside text.",
+        "Use only the declared schema fields. Do not invent new field names.",
+        f"count: {count}",
+        f"strictness: {strictness}",
+        f"include_logic: {include_logic}",
+    ]
+    if session_id:
+        system.append(f"session_id: {session_id}")
+    if current_stage:
+        system.append(f"current_stage: {current_stage}")
+    if skill_name:
+        system.append(f"skill_name: {skill_name}")
+
+    user_payload = {
+        "current_document": current_document,
+        "count": count,
+        "strictness": strictness,
+        "include_logic": include_logic,
+    }
+    user = f"Backfill incremental test artifacts as a patch.\n{json.dumps(user_payload, ensure_ascii=False, indent=2)}"
+    return [{"role": "system", "content": "\n".join(system)}, {"role": "user", "content": user}]
 
 
 def build_suggestion_prompt(
@@ -350,6 +488,8 @@ def _build_initial_extraction_system_prompt(context: PromptContext) -> str:
         "The document field takes priority over pending_items: always return the best current draft in document first.\n"
         "Even when information is sparse, return a minimally populated RequirementDraft in document.\n"
         "Never omit document, never return pending_items-only output, and never replace document with notes.\n"
+        "Always try to include 1 to 3 concrete test_cases in the first response when the input contains executable scenarios.\n"
+        "Test cases should be scenario-based and should cover the most important positive flow and obvious negative or boundary flow.\n"
         "Do not invent information. Unknown content must be left blank or moved into pending_items.\n"
         "Return a full RequirementDraft document, not a patch.\n"
         "The first turn must include the document plus a small set of the most important pending_items.\n"
@@ -426,6 +566,7 @@ def _build_refine_system_prompt(context: PromptContext) -> str:
         "The document field is mandatory and must be present in every response.\n"
         "The document field takes priority over pending_items: always return the best current draft in document first.\n"
         "Never omit document. The document field must always be present, even if the patch is small.\n"
+        "When the current input adds executable scenarios, try to extend test_cases with 1 to 3 concrete scenario-based cases.\n"
         "Do not rewrite the whole document or reset previously confirmed fields.\n"
         "If information is still missing, return pending_items for the remaining gaps.\n"
         "If a new value conflicts with an existing stable value, keep the conflict explicit instead of overwriting silently.\n\n"
@@ -540,6 +681,8 @@ __all__ = [
     "build_atomic_action_plan_prompt",
     "build_atomic_action_plan_tool_spec",
     "build_suggestion_tool_spec",
+    "build_backfill_test_cases_prompt",
+    "build_backfill_test_cases_tool_spec",
     "build_refine_prompt",
     "build_validation_prompt",
 ]

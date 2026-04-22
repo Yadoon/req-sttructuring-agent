@@ -292,6 +292,255 @@ def test_export_test_artifacts_uses_api_envelope(monkeypatch):
         engine.export_test_artifacts = original
 
 
+def test_backfill_request_and_response_models():
+    from api.models import BackfillTestCasesData, BackfillTestCasesRequest
+
+    request = BackfillTestCasesRequest.model_validate({"count": 3, "strictness": "balanced", "include_logic": True})
+    assert request.count == 3
+    assert request.strictness == "balanced"
+    assert request.include_logic is True
+
+    response = BackfillTestCasesData.model_validate(
+        {
+            "session_id": "sess_demo",
+            "status": "backfilled",
+            "generated_test_cases": 2,
+            "merged_test_cases": 5,
+            "generated_atomic_action_plans": 2,
+            "merged_atomic_action_plans": 4,
+            "document_summary": {"present": True, "schema_version": "draft", "test_cases": 5, "atomic_action_plans": 4},
+            "document": {"schema_version": "draft", "source_facts": [], "derived_logic": [], "test_cases": [], "atomic_action_plans": []},
+        }
+    )
+    assert response.session_id == "sess_demo"
+    assert response.generated_test_cases == 2
+
+
+def test_backfill_test_cases_uses_api_envelope(monkeypatch):
+    from tests.test_session_confirmation_api import _StubConversation
+    from structuring.schema import RequirementDraft
+
+    session_store.clear()
+    convo = _StubConversation()
+    convo.document = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "每月签到礼包"},
+            "source_facts": [],
+            "derived_logic": [],
+            "test_cases": [
+                {
+                    "case_id": "TC-001",
+                    "title": "签到成功",
+                    "test_level": "ui",
+                    "priority": "P1",
+                    "type": "positive",
+                }
+            ],
+            "atomic_action_plans": [],
+        }
+    )
+    session_store["sess_backfill"] = convo
+
+    original = engine.backfill_test_cases
+    persist_original = server._persist_session
+    try:
+        server._persist_session = lambda *_args, **_kwargs: None
+        engine.backfill_test_cases = lambda **_kwargs: {
+            "status": "backfilled",
+            "generated_test_cases": 1,
+            "merged_test_cases": 2,
+            "generated_atomic_action_plans": 1,
+            "merged_atomic_action_plans": 1,
+            "document_summary": {"present": True, "test_cases": 2, "atomic_action_plans": 1},
+            "document": {
+                "schema_version": "draft",
+                "source_facts": [],
+                "derived_logic": [],
+                "test_cases": [
+                    {"case_id": "TC-001", "title": "签到成功", "test_level": "ui", "priority": "P1", "type": "positive"},
+                    {"case_id": "TC-002", "title": "重复点击不可重复领取", "test_level": "ui", "priority": "P1", "type": "negative"},
+                ],
+                "atomic_action_plans": [
+                    {"plan_id": "AP-001", "case_id": "TC-002", "title": "重复点击 execution path", "route_steps": [], "branch_rules": [], "fallback_steps": [], "expected_outcomes": []},
+                ],
+            },
+            "notes": [],
+            "confidence": 0.8,
+        }
+
+        resp = client.post("/sessions/sess_backfill/test-cases/backfill", json={})
+
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["code"] == 0
+        assert payload["data"]["generated_test_cases"] == 1
+        assert payload["data"]["document"]["test_cases"][1]["case_id"] == "TC-002"
+    finally:
+        engine.backfill_test_cases = original
+        server._persist_session = persist_original
+
+
+def test_backfill_test_cases_does_not_replace_existing_artifacts(monkeypatch):
+    from tests.test_session_confirmation_api import _StubConversation
+    from structuring.schema import RequirementDraft
+
+    session_store.clear()
+    convo = _StubConversation()
+    convo.document = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "每月签到礼包"},
+            "source_facts": [],
+            "derived_logic": [],
+            "test_cases": [
+                {
+                    "case_id": "TC-001",
+                    "title": "原有用例",
+                    "test_level": "ui",
+                    "priority": "P1",
+                    "type": "positive",
+                }
+            ],
+            "atomic_action_plans": [
+                {
+                    "plan_id": "AP-001",
+                    "case_id": "TC-001",
+                    "title": "原有计划",
+                    "route_steps": [],
+                    "branch_rules": [],
+                    "fallback_steps": [],
+                    "expected_outcomes": [],
+                }
+            ],
+        }
+    )
+    session_store["sess_backfill_guard"] = convo
+
+    original = engine.backfill_test_cases
+    persist_original = server._persist_session
+    try:
+        server._persist_session = lambda *_args, **_kwargs: None
+        engine.backfill_test_cases = lambda **_kwargs: {
+            "status": "backfilled",
+            "generated_test_cases": 1,
+            "merged_test_cases": 2,
+            "generated_atomic_action_plans": 1,
+            "merged_atomic_action_plans": 2,
+            "document_summary": {"present": True, "test_cases": 2, "atomic_action_plans": 2},
+            "document": {
+                "schema_version": "draft",
+                "source_facts": [],
+                "derived_logic": [],
+                "test_cases": [
+                    {"case_id": "TC-001", "title": "原有用例", "test_level": "ui", "priority": "P1", "type": "positive"},
+                    {"case_id": "TC-002", "title": "新增用例", "test_level": "ui", "priority": "P1", "type": "negative"},
+                ],
+                "atomic_action_plans": [
+                    {"plan_id": "AP-001", "case_id": "TC-001", "title": "原有计划", "route_steps": [], "branch_rules": [], "fallback_steps": [], "expected_outcomes": []},
+                    {"plan_id": "AP-002", "case_id": "TC-002", "title": "新增计划", "route_steps": [], "branch_rules": [], "fallback_steps": [], "expected_outcomes": []},
+                ],
+            },
+            "notes": [],
+            "confidence": 0.8,
+        }
+
+        resp = client.post("/sessions/sess_backfill_guard/test-cases/backfill", json={})
+
+        assert resp.status_code == 200
+        payload = resp.json()["data"]
+        assert payload["document"]["test_cases"][0]["title"] == "原有用例"
+        assert payload["document"]["test_cases"][1]["case_id"] == "TC-002"
+    finally:
+        engine.backfill_test_cases = original
+        server._persist_session = persist_original
+
+
+def test_backfill_test_cases_accepts_escaped_plan_payload(monkeypatch):
+    from tests.test_session_confirmation_api import _StubConversation
+    from structuring.schema import RequirementDraft
+
+    session_store.clear()
+    convo = _StubConversation()
+    convo.document = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "每月签到礼包"},
+            "source_facts": [],
+            "derived_logic": [],
+            "test_cases": [],
+            "atomic_action_plans": [],
+        }
+    )
+    session_store["sess_backfill_escape"] = convo
+
+    original = engine.backfill_test_cases
+    persist_original = server._persist_session
+    try:
+        server._persist_session = lambda *_args, **_kwargs: None
+        engine.backfill_test_cases = lambda **_kwargs: {
+            "status": "backfilled",
+            "generated_test_cases": 1,
+            "merged_test_cases": 1,
+            "generated_atomic_action_plans": 1,
+            "merged_atomic_action_plans": 1,
+            "document_summary": {"present": True, "test_cases": 1, "atomic_action_plans": 1},
+            "document": {
+                "schema_version": "draft",
+                "source_facts": [],
+                "derived_logic": [],
+                "test_cases": [
+                    {"case_id": "TC-001", "title": "补签成功", "test_level": "ui", "priority": "P1", "type": "positive"}
+                ],
+                "atomic_action_plans": [
+                    {"plan_id": "AP-001", "case_id": "TC-001", "title": "补签成功执行路径", "route_steps": [], "branch_rules": [], "fallback_steps": [], "expected_outcomes": []}
+                ],
+            },
+            "notes": [],
+            "confidence": 0.8,
+        }
+
+        resp = client.post("/sessions/sess_backfill_escape/test-cases/backfill", json={})
+
+        assert resp.status_code == 200
+        payload = resp.json()["data"]
+        assert payload["generated_test_cases"] == 1
+        assert payload["document"]["atomic_action_plans"][0]["plan_id"] == "AP-001"
+    finally:
+        engine.backfill_test_cases = original
+        server._persist_session = persist_original
+
+
+def test_backfill_test_case_normalization_maps_old_fields():
+    normalized_case = server.engine._normalize_backfill_test_case_item(
+        {
+            "test_case_id": "tc_001",
+            "description": "用户漏签某天，在活动页点击补签并成功扣除元宝",
+            "expected_results": ["系统扣除用户 300 元宝", "页面提示补签成功"],
+            "related_fact_ids": ["sf_makeup_checkin_cost", "sf_daily_reward_yuanbao"],
+            "related_logic_ids": ["dl_makeup_rule", "dl_daily_reward_rule"],
+        }
+    )
+    normalized_plan = server.engine._normalize_backfill_atomic_action_plan_item(
+        {
+            "test_case_id": "tc_001",
+            "title": "补签成功扣除元宝并发放基础奖励 - 原子操作计划",
+            "steps": [
+                {"step_id": 1, "description": "设置用户初始状态"},
+                {"step_id": 2, "description": "导航至签到活动页面"},
+                {"step_id": 3, "description": "点击补签按钮"},
+            ],
+        }
+    )
+
+    assert normalized_case["case_id"] == "tc_001"
+    assert normalized_case["title"].startswith("用户漏签")
+    assert normalized_case["assertions"][0]["expected_value"] == "系统扣除用户 300 元宝"
+    assert normalized_plan["case_id"] == "tc_001"
+    assert normalized_plan["route_steps"][0]["step_id"] == "1"
+    assert normalized_plan["route_steps"][0]["action"] == "设置用户初始状态"
+
+
 def test_create_session_synthesizes_missing_document_and_continues(monkeypatch):
     from structuring.schema import RequirementDraft
     from structuring.protocol import ExtractionResult

@@ -55,6 +55,7 @@ const refs = {
   testArtifactsModalBody: el("testArtifactsModalBody"),
   closeTestArtifactsModalBtn: el("closeTestArtifactsModalBtn"),
   refreshTestArtifactsBtn: el("refreshTestArtifactsBtn"),
+  backfillTestCasesBtn: el("backfillTestCasesBtn"),
   generateTestPlansBtn: el("generateTestPlansBtn"),
   exportTestArtifactsBtn: el("exportTestArtifactsBtn"),
 };
@@ -65,7 +66,7 @@ let lastDocumentPaths = [];
 
 function setLoading(isLoading, text = "加载中...") {
   state.loading = isLoading;
-  const buttons = [refs.sendBtn, refs.refreshBtn, refs.testArtifactsBtn, refs.closeBtn, refs.newSessionBtn].filter(Boolean);
+  const buttons = [refs.sendBtn, refs.refreshBtn, refs.testArtifactsBtn, refs.backfillTestCasesBtn, refs.closeBtn, refs.newSessionBtn].filter(Boolean);
   if (refs.loadingMask) {
     refs.loadingMask.classList.toggle("show", isLoading);
     const label = refs.loadingMask.querySelector(".loading-text");
@@ -379,7 +380,7 @@ function renderTestArtifactsModal() {
       </div>
     </div>
     <div class="table-toolbar">
-      <div class="summary-note">勾选测试用例后，可以补充测试计划或导出 JSON。表格会优先展示已有计划的用例状态。</div>
+      <div class="summary-note">可先点击“补充测试用例”扩展当前会话的用例，再勾选用例补充测试计划或导出 JSON。表格会优先展示已有计划的用例状态。</div>
     </div>
     <div class="table-shell">
       <table class="artifact-table">
@@ -441,6 +442,25 @@ async function generateSelectedTestPlans() {
     renderTestArtifactsModal();
     renderStructuredView(state.lastPayload);
     appendSystem(`已补充 ${Array.isArray(payload.generated_case_ids) ? payload.generated_case_ids.length : 0} 个测试计划。`);
+  });
+}
+
+async function backfillTestCases() {
+  if (!state.sessionId) {
+    appendSystem("请先选择一个会话。");
+    return;
+  }
+  await withLoading("补充测试用例中...", async () => {
+    const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/test-cases/backfill`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    state.lastPayload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}`);
+    state.testArtifacts = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/test-artifacts`);
+    state.testArtifactsModalOpen = true;
+    renderStructuredView(state.lastPayload);
+    renderTestArtifactsModal();
+    appendSystem(`已补充 ${Number(payload.generated_test_cases || 0)} 个测试用例。`);
   });
 }
 
@@ -1035,6 +1055,7 @@ function bindEvents() {
   refs.closeTestArtifactsModalBtn?.addEventListener("click", () => closeTestArtifactsModal());
   refs.testArtifactsModal?.addEventListener("click", handleTestArtifactsModalClick);
   refs.refreshTestArtifactsBtn?.addEventListener("click", () => loadTestArtifacts().catch((err) => appendSystem(err.message)));
+  refs.backfillTestCasesBtn?.addEventListener("click", () => backfillTestCases().catch((err) => appendSystem(err.message)));
   refs.generateTestPlansBtn?.addEventListener("click", () => generateSelectedTestPlans().catch((err) => appendSystem(err.message)));
   refs.exportTestArtifactsBtn?.addEventListener("click", () => exportSelectedTestArtifacts().catch((err) => appendSystem(err.message)));
   document.addEventListener("keydown", (event) => {

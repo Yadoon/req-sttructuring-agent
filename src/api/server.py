@@ -23,6 +23,8 @@ from api.models import (
     ApiResponse,
     AtomicActionPlanArtifactRow,
     ApplySuggestionRequest,
+    BackfillTestCasesData,
+    BackfillTestCasesRequest,
     EmptyActionRequest,
     ExportTestArtifactsRequest,
     GenerateTestPlansRequest,
@@ -507,6 +509,35 @@ def export_test_artifacts(session_id: str, req: ExportTestArtifactsRequest):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.exception("API export_test_artifacts error")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/sessions/{session_id}/test-cases/backfill", response_model=ApiResponse)
+def backfill_test_cases(session_id: str, req: BackfillTestCasesRequest):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    logger.info(
+        "API backfill_test_cases start: session_id={} stage={} count={} strictness={} include_logic={}",
+        session_id,
+        getattr(convo._coordinator.context, "stage", None),
+        req.count,
+        req.strictness,
+        req.include_logic,
+    )
+    try:
+        result = engine.backfill_test_cases(
+            session=convo,
+            count=req.count,
+            strictness=req.strictness,
+            include_logic=req.include_logic,
+        )
+        _persist_session(session_id, convo)
+        return _ok({"session_id": session_id, **result})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("API backfill_test_cases error")
         raise HTTPException(status_code=500, detail=str(e))
 
 

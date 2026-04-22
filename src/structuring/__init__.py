@@ -14,6 +14,8 @@ from pydantic import BaseModel, ValidationError
 from structuring.agents import AtomicActionPlannerAgent, ExtractorAgent
 from structuring.llm_client import LLMJSONTrace
 from structuring.prompt import (
+    build_backfill_test_cases_prompt,
+    build_backfill_test_cases_tool_spec,
     build_extraction_prompt,
     build_refine_prompt,
     build_suggestion_tool_spec,
@@ -452,6 +454,94 @@ class StructuringEngine:
             "skipped_case_ids": skipped_case_ids,
         }
 
+    def backfill_test_cases(
+        self,
+        *,
+        session,
+        count: int = 3,
+        strictness: str = "balanced",
+        include_logic: bool = True,
+    ) -> dict:
+        context = getattr(getattr(session, "_coordinator", None), "context", None)
+        if context is None:
+            raise ValueError("session context not available")
+        document = getattr(context, "document", None)
+        if document is None:
+            raise ValueError("session document is required")
+        if not hasattr(document, "model_dump"):
+            raise ValueError("session document is required")
+
+        current_payload = document.model_dump(exclude_none=True)
+        tool_spec = build_backfill_test_cases_tool_spec()
+        messages = build_backfill_test_cases_prompt(
+            current_document=current_payload,
+            count=count,
+            strictness=strictness,
+            include_logic=include_logic,
+            session_id=getattr(context, "session_id", None),
+            current_stage=getattr(context, "stage", None),
+            skill_name=getattr(context, "skill_name", None) or "generic",
+        )
+        if hasattr(self._ai, "chat_with_tool"):
+            trace = self._ai.chat_with_tool(
+                messages,
+                tool_name=tool_spec["name"],
+                tool_description=tool_spec["description"],
+                tool_parameters=tool_spec["parameters"],
+                temperature=0.3,
+                max_tokens=8192,
+            )
+        else:
+            trace = self._extract_json_trace(messages)
+        parsed = trace.parsed if isinstance(trace.parsed, dict) else {}
+        document_patch = parsed.get("document_patch") if isinstance(parsed, dict) else None
+        if isinstance(document_patch, str):
+            document_patch = self._decode_backfill_json_list(document_patch)
+        test_cases = None
+        atomic_action_plans = None
+        if isinstance(document_patch, dict):
+            test_cases = document_patch.get("test_cases")
+            atomic_action_plans = document_patch.get("atomic_action_plans")
+        if test_cases is None:
+            test_cases = parsed.get("test_cases") if isinstance(parsed, dict) else None
+        if atomic_action_plans is None:
+            atomic_action_plans = parsed.get("atomic_action_plans") if isinstance(parsed, dict) else None
+        test_cases = self._decode_backfill_json_list(test_cases)
+        atomic_action_plans = self._decode_backfill_json_list(atomic_action_plans)
+        if not isinstance(test_cases, list) or not isinstance(atomic_action_plans, list):
+            raise ValueError("backfill_test_cases requires test_cases and atomic_action_plans in the tool response")
+
+        normalized_cases = [self._normalize_backfill_test_case_item(item) for item in test_cases if isinstance(item, dict)]
+        normalized_plans = [self._normalize_backfill_atomic_action_plan_item(item) for item in atomic_action_plans if isinstance(item, dict)]
+        merged_payload = self._merge_backfill_artifacts(current_payload, normalized_cases, normalized_plans)
+        merged_payload = self._assign_backfill_ids(merged_payload)
+        document_cls = document.__class__ if isinstance(document, BaseModel) else RequirementDraft
+        normalized_document = document_cls.model_validate(merged_payload)
+        context.document = normalized_document
+        if hasattr(session, "_coordinator"):
+            session._coordinator.context.document = normalized_document
+        generated_test_cases = len(normalized_cases)
+        generated_atomic_action_plans = len(normalized_plans)
+        return {
+            "status": "backfilled",
+            "generated_test_cases": generated_test_cases,
+            "merged_test_cases": len(merged_payload.get("test_cases") or []),
+            "generated_atomic_action_plans": generated_atomic_action_plans,
+            "merged_atomic_action_plans": len(merged_payload.get("atomic_action_plans") or []),
+            "document_summary": self._document_summary(normalized_document),
+            "document": merged_payload,
+            "llm_raw_response": getattr(trace, "raw_response", None),
+            "llm_parse_error": getattr(trace, "parse_error", None),
+        }
+
+    def _decode_backfill_json_list(self, value):
+        decoded = value
+        for _ in range(2):
+            if not isinstance(decoded, str):
+                break
+            decoded = self._loads_maybe_escaped_json(decoded)
+        return decoded
+
     def _load_suggested_document(
         self,
         payload: dict,
@@ -467,9 +557,8 @@ class StructuringEngine:
         suggested_payload = payload.get("suggested_document")
         if suggested_payload is None:
             raise ValueError("suggest-final requires a suggested_document object in the tool response")
-        if hasattr(suggested_payload, "model_dump"):
-            suggested_payload = suggested_payload.model_dump(exclude_none=True)
-        if not isinstance(suggested_payload, dict):
+        suggested_payload = self._extract_suggested_document_payload({"suggested_document": suggested_payload})
+        if suggested_payload is None:
             raise ValueError("suggested_document must be an object")
         if not self._looks_like_draft_payload(suggested_payload):
             raise ValueError("suggested_document must look like a RequirementDraft payload")
@@ -862,14 +951,33 @@ class StructuringEngine:
         if not isinstance(item, dict):
             text = str(item).strip()
             return {"case_id": None, "title": text, "test_level": "ui", "priority": "P1", "type": "positive"} if text else item
-        key_map = {"id": "case_id", "caseId": "case_id", "scenario": "title", "name": "title"}
+        key_map = {
+            "id": "case_id",
+            "caseId": "case_id",
+            "test_case_id": "case_id",
+            "testCaseId": "case_id",
+            "scenario": "title",
+            "name": "title",
+            "description": "title",
+            "related_logic_ids": "linked_logic_ids",
+        }
         normalized = {key_map.get(k, k): v for k, v in item.items()}
         normalized.pop("scenario", None)
         normalized.pop("name", None)
+        normalized.pop("description", None)
+        normalized.pop("test_case_id", None)
+        normalized.pop("testCaseId", None)
+        related_fact_ids = normalized.pop("related_fact_ids", None)
+        if related_fact_ids:
+            related_tags = [str(entry) for entry in self._normalize_string_list(related_fact_ids)]
+            tags = normalized.get("tags")
+            normalized["tags"] = [*(tags or []), *related_tags] if isinstance(tags, list) else related_tags
         normalized["preconditions"] = self._normalize_precondition_list(normalized.get("preconditions"))
         normalized["steps"] = self._normalize_test_step_list(normalized.get("steps"))
         if isinstance(normalized.get("assertions"), list):
             normalized["assertions"] = [self._normalize_test_assertion_item(entry) for entry in normalized["assertions"]]
+        elif isinstance(normalized.get("expected_results"), list):
+            normalized["assertions"] = [self._normalize_test_assertion_item({"description": entry}) for entry in normalized.pop("expected_results")]
         if isinstance(normalized.get("test_data"), list):
             normalized["test_data"] = [self._normalize_test_data_item(entry) for entry in normalized["test_data"]]
         group = normalized.pop("group", None)
@@ -879,6 +987,107 @@ class StructuringEngine:
                 normalized["tags"] = [*tags, group]
             else:
                 normalized["tags"] = [group]
+        return normalized
+
+    def _normalize_backfill_test_case_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"case_id": None, "title": text, "test_level": "ui", "priority": "P1", "type": "positive"} if text else item
+        key_map = {
+            "id": "case_id",
+            "caseId": "case_id",
+            "test_case_id": "case_id",
+            "testCaseId": "case_id",
+            "scenario": "title",
+            "name": "title",
+            "description": "title",
+            "related_logic_ids": "linked_logic_ids",
+        }
+        normalized = {key_map.get(k, k): v for k, v in item.items()}
+        normalized.pop("scenario", None)
+        normalized.pop("name", None)
+        normalized.pop("description", None)
+        normalized.pop("test_case_id", None)
+        normalized.pop("testCaseId", None)
+        category = normalized.pop("category", None)
+        related_fact_ids = normalized.pop("related_fact_ids", None)
+        if related_fact_ids:
+            related_tags = [str(entry) for entry in self._normalize_string_list(related_fact_ids)]
+            tags = normalized.get("tags")
+            normalized["tags"] = [*(tags or []), *related_tags] if isinstance(tags, list) else related_tags
+        if category:
+            tags = normalized.get("tags")
+            category_tags = self._normalize_string_list(category)
+            normalized["tags"] = [*(tags or []), *category_tags] if isinstance(tags, list) else category_tags
+        normalized["preconditions"] = self._normalize_precondition_list(normalized.get("preconditions"))
+        normalized["steps"] = self._normalize_backfill_test_step_list(normalized.get("steps"))
+        if isinstance(normalized.get("assertions"), list):
+            normalized["assertions"] = [self._normalize_backfill_test_assertion_item(entry) for entry in normalized["assertions"]]
+        elif isinstance(normalized.get("expected_results"), list):
+            normalized["assertions"] = [self._normalize_backfill_test_assertion_item({"description": entry}) for entry in normalized.pop("expected_results")]
+        if isinstance(normalized.get("test_data"), list):
+            normalized["test_data"] = [self._normalize_test_data_item(entry) for entry in normalized["test_data"]]
+        group = normalized.pop("group", None)
+        if group:
+            tags = normalized.get("tags")
+            if isinstance(tags, list):
+                normalized["tags"] = [*tags, group]
+            else:
+                normalized["tags"] = [group]
+        normalized["linked_logic_ids"] = self._normalize_string_list(normalized.get("linked_logic_ids"))
+        if "test_level" in normalized:
+            normalized["test_level"] = self._normalize_backfill_test_level(normalized.get("test_level"))
+        if "type" in normalized:
+            normalized["type"] = self._normalize_backfill_test_type(normalized.get("type"))
+        return normalized
+
+    def _normalize_backfill_test_step_list(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            value = [value]
+        return [self._normalize_backfill_test_step_item(entry) for entry in value if entry is not None]
+
+    def _normalize_backfill_test_step_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"kind": "click", "scope": "test_case", "action": text, "target": None, "expected": None, "must_be_true": True, "blocking": True, "priority": "high", "notes": []} if text else item
+        normalized = dict(item)
+        normalized.pop("order", None)
+        if "description" in normalized and "action" not in normalized:
+            normalized["action"] = normalized.pop("description")
+        if "detail" in normalized and "action" not in normalized:
+            normalized["action"] = normalized.pop("detail")
+        if "step_id" in normalized and normalized["step_id"] is not None:
+            normalized["step_id"] = str(normalized["step_id"])
+        normalized["kind"] = self._normalize_backfill_step_kind(normalized.get("kind"), normalized)
+        if "action" not in normalized:
+            normalized["action"] = normalized.get("text") or normalized.get("name")
+        normalized.setdefault("notes", [])
+        return normalized
+
+    def _normalize_backfill_test_assertion_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"kind": "state", "scope": "test_case", "target": None, "expected_value": text, "notes": []} if text else item
+        normalized = dict(item)
+        if "kind" in normalized and "assert_type" not in normalized:
+            normalized["assert_type"] = normalized.pop("kind")
+        if "assert_type" in normalized and "kind" not in normalized:
+            normalized["kind"] = normalized.pop("assert_type")
+        if "description" in normalized and "expected_value" not in normalized:
+            normalized["expected_value"] = normalized.pop("description")
+        if "field" in normalized and "target" not in normalized:
+            normalized["target"] = normalized.pop("field")
+        if "key" in normalized and "target" not in normalized:
+            normalized["target"] = normalized.pop("key")
+        if "operator" in normalized:
+            normalized.pop("operator")
+        if "expected" in normalized and "expected_value" not in normalized:
+            normalized["expected_value"] = normalized.pop("expected")
+        normalized.setdefault("kind", "state")
+        normalized.setdefault("scope", "test_case")
+        normalized.setdefault("notes", [])
         return normalized
 
     def _normalize_precondition_list(self, value):
@@ -908,11 +1117,8 @@ class StructuringEngine:
                 "notes": [],
             } if text else item
         normalized = dict(item)
-        if normalized.get("kind") == "state":
-            normalized["kind"] = "account_state"
-        if normalized.get("kind") == "text":
-            normalized["kind"] = "account_state"
-        normalized.setdefault("scope", "test_case")
+        normalized["kind"] = self._normalize_backfill_precondition_kind(normalized.get("kind"))
+        normalized["scope"] = self._normalize_backfill_precondition_scope(normalized.get("scope"))
         if "value" not in normalized:
             normalized["value"] = normalized.get("text") or normalized.get("name") or normalized.get("condition") or normalized.get("requirement")
         normalized.setdefault("must_be_true", True)
@@ -920,6 +1126,41 @@ class StructuringEngine:
         normalized.setdefault("priority", "high")
         normalized.setdefault("notes", [])
         return normalized
+
+    def _normalize_backfill_precondition_kind(self, value):
+        text = str(value).strip().lower()
+        mapping = {
+            "current_location": "current_location",
+            "entry_path": "entry_path",
+            "account_state": "account_state",
+            "user_state": "account_state",
+            "activity_state": "feature_state",
+            "feature_state": "feature_state",
+            "environment_state": "environment_state",
+            "data_state": "data_state",
+            "user_currency": "data_state",
+            "permission_state": "permission_state",
+            "sdk_state": "sdk_state",
+            "checkin_state": "data_state",
+            "state": "account_state",
+            "text": "account_state",
+        }
+        return mapping.get(text, "account_state")
+
+    def _normalize_backfill_precondition_scope(self, value):
+        text = str(value).strip().lower()
+        mapping = {
+            "test_case": "test_case",
+            "atomic_plan": "atomic_plan",
+            "step": "step",
+            "auth": "test_case",
+            "activity": "test_case",
+            "yuanbao": "test_case",
+            "diamond": "test_case",
+            "day": "test_case",
+            "consecutive_days": "test_case",
+        }
+        return mapping.get(text, "test_case")
 
     def _normalize_test_step_item(self, item):
         if not isinstance(item, dict):
@@ -1283,6 +1524,113 @@ class StructuringEngine:
 
         return result
 
+    def _assign_backfill_ids(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            return {}
+        result = dict(payload)
+
+        used_case_ids: set[int] = set()
+        used_plan_ids: set[int] = set()
+
+        for item in result.get("test_cases") or []:
+            if not isinstance(item, dict):
+                continue
+            case_id = item.get("case_id")
+            if isinstance(case_id, str):
+                normalized = self._normalize_prefixed_id(case_id, "TC", "TC")
+                item["case_id"] = normalized
+                match = re.match(r"^TC-(\d+)$", normalized)
+                if match:
+                    used_case_ids.add(int(match.group(1)))
+
+        for item in result.get("atomic_action_plans") or []:
+            if not isinstance(item, dict):
+                continue
+            plan_id = item.get("plan_id")
+            if isinstance(plan_id, str):
+                normalized = self._normalize_prefixed_id(plan_id, "AAP", "AP")
+                item["plan_id"] = normalized
+                match = re.match(r"^AP-(\d+)$", normalized)
+                if match:
+                    used_plan_ids.add(int(match.group(1)))
+
+        next_case_idx = max(used_case_ids, default=0) + 1
+        next_plan_idx = max(used_plan_ids, default=0) + 1
+
+        for item in result.get("test_cases") or []:
+            if not isinstance(item, dict):
+                continue
+            if not item.get("case_id"):
+                item["case_id"] = f"TC-{next_case_idx:03d}"
+                next_case_idx += 1
+
+        for item in result.get("atomic_action_plans") or []:
+            if not isinstance(item, dict):
+                continue
+            if not item.get("plan_id"):
+                item["plan_id"] = f"AP-{next_plan_idx:03d}"
+                next_plan_idx += 1
+        return result
+
+    def _merge_backfill_artifacts(self, current_payload: dict, test_cases: list[dict], atomic_action_plans: list[dict]) -> dict:
+        merged = dict(current_payload) if isinstance(current_payload, dict) else {}
+        existing_cases = [item for item in merged.get("test_cases") or [] if isinstance(item, dict)]
+        existing_plans = [item for item in merged.get("atomic_action_plans") or [] if isinstance(item, dict)]
+
+        case_ids = {str(item.get("case_id")) for item in existing_cases if item.get("case_id")}
+        plan_ids = {str(item.get("plan_id")) for item in existing_plans if item.get("plan_id")}
+
+        for item in test_cases:
+            if not isinstance(item, dict):
+                continue
+            case_id = item.get("case_id")
+            if case_id and str(case_id) in case_ids:
+                continue
+            existing_cases.append(item)
+            if case_id:
+                case_ids.add(str(case_id))
+
+        for item in atomic_action_plans:
+            if not isinstance(item, dict):
+                continue
+            plan_id = item.get("plan_id")
+            if plan_id and str(plan_id) in plan_ids:
+                continue
+            existing_plans.append(item)
+            if plan_id:
+                plan_ids.add(str(plan_id))
+
+        merged["test_cases"] = existing_cases
+        merged["atomic_action_plans"] = existing_plans
+        return merged
+
+    def _extract_suggested_document_payload(self, payload: dict) -> dict | None:
+        if not isinstance(payload, dict):
+            return None
+        candidate = payload.get("suggested_document")
+        if candidate is None and self._looks_like_draft_payload(payload):
+            candidate = payload
+        if candidate is None and isinstance(payload.get("document"), dict):
+            candidate = payload.get("document")
+        if hasattr(candidate, "model_dump"):
+            candidate = candidate.model_dump(exclude_none=True)
+        elif isinstance(candidate, str):
+            try:
+                candidate = json.loads(candidate.replace("\\n", "\n"))
+            except json.JSONDecodeError:
+                return None
+        return candidate if isinstance(candidate, dict) else None
+
+    def _loads_maybe_escaped_json(self, value: str):
+        text = value.strip()
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            try:
+                return json.loads(text.replace("\\n", "\n"))
+            except json.JSONDecodeError:
+                return value
+
     def _normalize_draft_like_payload(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
             return {}
@@ -1311,15 +1659,147 @@ class StructuringEngine:
         if not isinstance(item, dict):
             text = str(item).strip()
             return {"plan_id": None, "title": text, "entry_point": "start", "expected_outcomes": []} if text else item
-        key_map = {"id": "plan_id", "planId": "plan_id", "name": "title", "trigger": "entry_point", "steps": "route_steps", "postconditions": "expected_outcomes", "rewards": "expected_outcomes"}
+        key_map = {
+            "id": "plan_id",
+            "planId": "plan_id",
+            "name": "title",
+            "trigger": "entry_point",
+            "steps": "route_steps",
+            "postconditions": "expected_outcomes",
+            "rewards": "expected_outcomes",
+            "test_case_id": "case_id",
+            "testCaseId": "case_id",
+        }
         normalized = {key_map.get(k, k): v for k, v in item.items()}
-        for key in ("name", "trigger", "steps", "postconditions", "rewards", "group", "scenario"):
+        for key in ("name", "trigger", "steps", "postconditions", "rewards", "group", "scenario", "test_case_id", "testCaseId"):
             normalized.pop(key, None)
         normalized["preconditions"] = self._normalize_precondition_list(normalized.get("preconditions"))
         normalized["route_steps"] = self._normalize_route_step_list(normalized.get("route_steps"))
         normalized["fallback_steps"] = self._normalize_route_step_list(normalized.get("fallback_steps"))
-        normalized["expected_outcomes"] = self._normalize_string_list(normalized.get("expected_outcomes"))
+        if not isinstance(normalized.get("expected_outcomes"), list) and isinstance(normalized.get("expected_results"), list):
+            normalized["expected_outcomes"] = self._normalize_string_list(normalized.pop("expected_results"))
+        else:
+            normalized["expected_outcomes"] = self._normalize_string_list(normalized.get("expected_outcomes"))
         return normalized
+
+    def _normalize_backfill_atomic_action_plan_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"plan_id": None, "case_id": None, "title": text, "route_steps": [], "branch_rules": [], "expected_outcomes": []} if text else item
+        key_map = {
+            "id": "plan_id",
+            "planId": "plan_id",
+            "name": "title",
+            "steps": "route_steps",
+            "test_case_id": "case_id",
+            "testCaseId": "case_id",
+        }
+        normalized = {key_map.get(k, k): v for k, v in item.items()}
+        for key in ("name", "trigger", "steps", "postconditions", "rewards", "group", "scenario", "test_case_id", "testCaseId"):
+            normalized.pop(key, None)
+        actions = normalized.pop("actions", None)
+        if actions and not normalized.get("route_steps"):
+            normalized["route_steps"] = actions
+        normalized["preconditions"] = self._normalize_precondition_list(normalized.get("preconditions"))
+        normalized["route_steps"] = self._normalize_backfill_route_step_list(normalized.get("route_steps"))
+        normalized["fallback_steps"] = self._normalize_backfill_route_step_list(normalized.get("fallback_steps"))
+        if not isinstance(normalized.get("expected_outcomes"), list) and isinstance(normalized.get("expected_results"), list):
+            normalized["expected_outcomes"] = self._normalize_string_list(normalized.pop("expected_results"))
+        else:
+            normalized["expected_outcomes"] = self._normalize_string_list(normalized.get("expected_outcomes"))
+        normalized["branch_rules"] = [self._normalize_branch_rule_item(entry) for entry in self._normalize_string_list(normalized.get("branch_rules"))] if isinstance(normalized.get("branch_rules"), list) else []
+        normalized.setdefault("branch_rules", [])
+        return normalized
+
+    def _normalize_backfill_route_step_list(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            value = [value]
+        return [self._normalize_backfill_route_step_item(entry) for entry in value if entry is not None]
+
+    def _normalize_backfill_route_step_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"kind": "click", "action": text, "notes": []} if text else item
+        normalized = dict(item)
+        normalized.pop("order", None)
+        if "description" in normalized and "action" not in normalized:
+            normalized["action"] = normalized.pop("description")
+        if "detail" in normalized and "action" not in normalized:
+            normalized["action"] = normalized.pop("detail")
+        if "step_id" in normalized and normalized["step_id"] is not None:
+            normalized["step_id"] = str(normalized["step_id"])
+        normalized["kind"] = self._normalize_backfill_route_step_kind(normalized.get("kind"), normalized)
+        if "action" not in normalized:
+            normalized["action"] = normalized.get("text") or normalized.get("name")
+        normalized.setdefault("notes", [])
+        return normalized
+
+    def _normalize_backfill_test_level(self, value):
+        text = str(value).strip().lower()
+        mapping = {
+            "unit": "unit",
+            "api": "api",
+            "ui": "ui",
+            "integration": "integration",
+            "e2e": "e2e",
+            "system": "integration",
+            "interface": "api",
+        }
+        return mapping.get(text, "ui" if text else "ui")
+
+    def _normalize_backfill_test_type(self, value):
+        text = str(value).strip().lower()
+        mapping = {
+            "positive": "positive",
+            "negative": "negative",
+            "boundary": "boundary",
+            "compatibility": "compatibility",
+            "regression": "regression",
+            "functional": "positive",
+            "abnormal": "negative",
+            "exception": "negative",
+        }
+        return mapping.get(text, "positive" if text else "positive")
+
+    def _normalize_backfill_step_kind(self, value, item):
+        text = str(value).strip().lower()
+        mapping = {
+            "navigate": "click",
+            "navigation": "navigate",
+            "click": "click",
+            "interaction": "click",
+            "confirm": "confirm",
+            "verification": "assert",
+            "assert": "assert",
+            "retry": "retry",
+            "wait": "wait",
+        }
+        if text in mapping:
+            return mapping[text]
+        if item.get("expected") is not None:
+            return "assert"
+        return "click" if item.get("action") else "navigate"
+
+    def _normalize_backfill_route_step_kind(self, value, item):
+        text = str(value).strip().lower()
+        mapping = {
+            "navigate": "navigate",
+            "navigation": "navigate",
+            "click": "click",
+            "interaction": "click",
+            "confirm": "confirm",
+            "verification": "assert",
+            "assert": "assert",
+            "retry": "retry",
+            "wait": "wait",
+        }
+        if text in mapping:
+            return mapping[text]
+        if item.get("expected") is not None:
+            return "assert"
+        return "click" if item.get("action") else "navigate"
 
     def _stringify_value(self, value) -> str | None:
         if value is None:
@@ -1354,6 +1834,12 @@ class StructuringEngine:
             return {"kind": "click", "action": text, "notes": []} if text else item
         normalized = dict(item)
         normalized.pop("order", None)
+        if "description" in normalized and "action" not in normalized:
+            normalized["action"] = normalized.pop("description")
+        if "detail" in normalized and "action" not in normalized:
+            normalized["action"] = normalized.pop("detail")
+        if "step_id" in normalized and normalized["step_id"] is not None:
+            normalized["step_id"] = str(normalized["step_id"])
         if not normalized.get("kind"):
             normalized["kind"] = "click" if normalized.get("action") else "navigate"
         if "action" not in normalized:

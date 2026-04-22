@@ -118,6 +118,12 @@ class ExportTestArtifactsRequest(BaseModel):
     case_ids: list[str] = Field(default_factory=list)
 
 
+class BackfillTestCasesRequest(BaseModel):
+    count: int = 3
+    strictness: str = "balanced"
+    include_logic: bool = True
+
+
 class TestCaseArtifactRow(BaseModel):
     case_id: str
     title: str
@@ -145,6 +151,17 @@ class TestArtifactsQueryData(BaseModel):
     document_summary: dict
     test_cases: list[TestCaseArtifactRow] = Field(default_factory=list)
     atomic_action_plans: list[AtomicActionPlanArtifactRow] = Field(default_factory=list)
+
+
+class BackfillTestCasesData(BaseModel):
+    session_id: str
+    status: str
+    generated_test_cases: int
+    merged_test_cases: int
+    generated_atomic_action_plans: int
+    merged_atomic_action_plans: int
+    document_summary: dict
+    document: dict | None = None
 
 
 class EmptyActionRequest(BaseModel):
