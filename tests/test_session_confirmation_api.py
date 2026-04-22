@@ -234,6 +234,7 @@ def test_suggestion_endpoints_exist():
     assert apply_resp.status_code == 200
     apply_payload = apply_resp.json().get("data", apply_resp.json())
     assert apply_payload["status"] == "applied"
+    assert apply_payload["document"]["schema_version"] == "1.0"
     assert apply_payload["document"]["metadata"]["project_id"] == "demo"
 
 

@@ -1,5 +1,6 @@
 from structuring import StructuringEngine
 from structuring.protocol import ExtractionResult, PromptContext
+from structuring.schema import RequirementDraft, merge_requirement_draft
 
 
 def test_draft_document_section_keys_are_mapped_to_canonical_names():
@@ -103,3 +104,46 @@ def test_draft_test_case_compatibility_defaults_old_step_shapes():
     assert test_case.preconditions[0].kind.value == "account_state"
     assert test_case.preconditions[0].scope.value == "test_case"
     assert test_case.steps[0].kind == "assert"
+
+
+def test_merge_requirement_draft_accepts_legacy_test_case_shapes():
+    base = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "每月签到礼包"},
+            "source_facts": [],
+            "derived_logic": [],
+            "test_cases": [],
+            "atomic_action_plans": [],
+        }
+    )
+
+    merged = merge_requirement_draft(
+        base,
+        {
+            "test_cases": [
+                {
+                    "title": "legacy case",
+                    "preconditions": [
+                        {
+                            "kind": "state",
+                            "value": "用户当日未签到",
+                        }
+                    ],
+                    "steps": [
+                        {
+                            "action": "点击签到按钮",
+                            "target": "sign_in_button",
+                            "expected": "签到成功",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    test_case = merged.test_cases[0]
+    assert test_case.preconditions[0].kind.value == "account_state"
+    assert test_case.preconditions[0].scope.value == "test_case"
+    assert test_case.steps[0].kind == "assert"
+    assert test_case.steps[0].scope == "test_case"

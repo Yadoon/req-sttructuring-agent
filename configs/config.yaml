@@ -12,6 +12,11 @@ ai:
       api_key: "${ANTHROPIC_API_KEY}"
       model: "claude-sonnet-4-6@default"
       base_url: "https://aicoding.dobest.com/v1"
+    openai:
+      api_key: "${OPENAI_API_KEY}"
+      model: "gpt-5.4"
+      base_url: "https://aicoding.dobest.com/v1"
+
 
 # 向量数据库
 vector_store:

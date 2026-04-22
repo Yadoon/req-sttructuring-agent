@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import re
+import json
 from datetime import datetime, timezone
+from typing import get_args, get_origin
 from uuid import uuid4
 
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from structuring.agents import ExtractorAgent
 from structuring.llm_client import LLMJSONTrace
 from structuring.prompt import (
     build_extraction_prompt,
     build_refine_prompt,
+    build_suggestion_tool_spec,
     build_suggestion_prompt,
     build_validation_prompt,
 )
@@ -55,14 +59,45 @@ class StructuringEngine:
         if skill is None:
             logger.info("No direct skill match, continue structured extraction in generic mode")
             context = self._build_context("generic", {}, user_input, [])
+            logger.info(
+                "Structured extraction start: skill={} current_document_present={} pending_items={} history={}",
+                context.skill_name,
+                context.current_document is not None,
+                len(context.pending_items),
+                len(context.conversation_history),
+            )
             extracted, _ = self._extract_requirement(context)
+            logger.info(
+                "Structured extraction complete: skill={} document_present={} document_summary={} pending_items={} status={}",
+                "generic",
+                extracted.document is not None,
+                self._document_summary(extracted.document),
+                len(extracted.pending_items),
+                extracted.status.value,
+            )
             return extracted.document, "generic", extracted
 
         skill_name = skill["skill"]
         logger.info(f"Matched skill: {skill_name}")
         similar = self._retriever.search(user_input, activity_type=skill_name)
         context = self._build_context(skill_name, skill, user_input, similar)
+        logger.info(
+            "Structured extraction start: skill={} current_document_present={} pending_items={} history={} similar_cases={}",
+            context.skill_name,
+            context.current_document is not None,
+            len(context.pending_items),
+            len(context.conversation_history),
+            len(context.similar_cases),
+        )
         extracted, _ = self._extract_requirement(context)
+        logger.info(
+            "Structured extraction complete: skill={} document_present={} document_summary={} pending_items={} status={}",
+            skill_name,
+            extracted.document is not None,
+            self._document_summary(extracted.document),
+            len(extracted.pending_items),
+            extracted.status.value,
+        )
         return extracted.document, skill_name, extracted
 
     def refine(self, user_input: str, skill_name: str, extracted_so_far: dict) -> dict:
@@ -154,8 +189,18 @@ class StructuringEngine:
         current_document = getattr(session, "document", None) or getattr(context, "document", None)
         skill_name = getattr(context, "skill_name", None) or "generic"
         current_payload = self._document_to_payload(current_document)
+        logger.info(
+            "Suggest-final start: session_id={} stage={} current_document_present={} current_document_summary={} pending_items={} history={}",
+            getattr(context, "session_id", None),
+            getattr(context, "stage", None),
+            current_document is not None,
+            self._document_summary(current_document),
+            len(getattr(context, "pending_items", []) or []),
+            len(getattr(context, "conversation_history", []) or []),
+        )
+        tool_spec = build_suggestion_tool_spec()
         messages = build_suggestion_prompt(
-            current_payload,
+            current_document=current_payload,
             scope=scope,
             strictness=strictness,
             include_test_cases=include_test_cases,
@@ -164,58 +209,88 @@ class StructuringEngine:
             current_stage=getattr(context, "stage", None),
             skill_name=skill_name,
         )
-        trace = self._extract_json_trace(messages)
-        normalized = self._normalize_suggestion_payload(
+        if hasattr(self._ai, "chat_with_tool"):
+            trace = self._ai.chat_with_tool(
+                messages,
+                tool_name=tool_spec["name"],
+                tool_description=tool_spec["description"],
+                tool_parameters=tool_spec["parameters"],
+                temperature=0.3,
+                max_tokens=8192,
+            )
+        else:
+            trace = self._extract_json_trace(messages)
+        parsed = trace.parsed if isinstance(trace.parsed, dict) else {}
+        suggested_payload = None
+        load_error: ValueError | None = None
+        try:
+            suggested_payload = self._load_suggested_document(
+                parsed,
+                current_payload,
+                skill_name=skill_name,
+                strictness=strictness,
+                scope=scope,
+                include_test_cases=include_test_cases,
+                include_logic=include_logic,
+            )
+        except ValueError as exc:
+            load_error = exc
+
+        if suggested_payload is None:
+            raise ValueError(str(load_error) if load_error is not None else "suggest-final requires a suggested_document object in the tool response")
+        completed_payload = self._complete_suggestion_document(
             current_payload,
-            trace.parsed if isinstance(trace.parsed, dict) else {},
-            raw_response=trace.raw_response,
-            parse_error=trace.parse_error,
-            scope=scope,
+            suggested_payload,
+            skill_name=skill_name,
             strictness=strictness,
+            scope=scope,
             include_test_cases=include_test_cases,
             include_logic=include_logic,
-            skill_name=skill_name,
         )
-        suggested_payload = normalized["suggested_document"]
-        diff_summary = self._diff_documents(current_payload, suggested_payload)
-        remaining_gaps = self._remaining_gaps_from_document(suggested_payload)
-        confidence = self._suggestion_confidence(diff_summary, remaining_gaps, current_payload, suggested_payload)
+        diff_summary = self._diff_documents(current_payload, completed_payload)
+        remaining_gaps = self._remaining_gaps_from_document(completed_payload)
+        confidence = self._suggestion_confidence(diff_summary, remaining_gaps, current_payload, completed_payload)
         suggestion_id = f"sug_{uuid4().hex[:12]}"
         suggestion_payload = {
             "suggestion_id": suggestion_id,
             "scope": scope,
             "strictness": strictness,
-            "status": normalized.get("status", "suggested"),
+            "status": "suggested",
             "current_document": current_payload,
-            "suggested_document": suggested_payload,
+            "suggested_document": completed_payload,
             "diff_summary": diff_summary,
             "remaining_gaps": remaining_gaps,
             "confidence": confidence,
             "notes": self._suggestion_notes(scope, strictness, include_test_cases, include_logic, remaining_gaps),
-            "assumptions": normalized.get("assumptions", []),
             "created_at": datetime.now(timezone.utc).astimezone().isoformat(),
-            "llm_raw_response": trace.raw_response,
-            "llm_parse_error": trace.parse_error,
         }
         if not hasattr(context, "suggestion_cache") or getattr(context, "suggestion_cache", None) is None:
             context.suggestion_cache = {}
         context.suggestion_cache[suggestion_id] = suggestion_payload
         context.latest_suggestion_id = suggestion_id
         context.latest_suggestion = suggestion_payload
+        logger.info(
+            "Suggest-final complete: session_id={} stage={} current_document_summary={} suggested_document_summary={} diff_items={} remaining_gaps={} confidence={}",
+            getattr(context, "session_id", None),
+            getattr(context, "stage", None),
+            self._document_summary(current_payload),
+            self._document_summary(completed_payload),
+            len(diff_summary),
+            len(remaining_gaps),
+            confidence,
+        )
         return {
             "session_id": getattr(context, "session_id", None),
-            "status": suggestion_payload["status"] if suggested_payload else "empty",
+            "status": suggestion_payload["status"],
             "current_stage": getattr(context, "stage", "start"),
             "current_document": current_payload or None,
-            "suggested_document": suggested_payload or None,
+            "suggested_document": completed_payload or None,
             "diff_summary": diff_summary,
             "remaining_gaps": remaining_gaps,
             "confidence": confidence,
             "notes": suggestion_payload["notes"],
             "needs_confirmation": True,
             "suggestion_id": suggestion_id,
-            "llm_raw_response": trace.raw_response,
-            "llm_parse_error": trace.parse_error,
         }
 
     def apply_suggestion(
@@ -241,27 +316,38 @@ class StructuringEngine:
             suggested_document = cached.get("suggested_document")
         if not isinstance(suggested_document, dict):
             suggested_document = self._document_to_payload(suggested_document)
-        merged = merge_requirement_draft(current_document, suggested_document)
-        context.document = merged
-        if hasattr(session, "document"):
-            session.document = merged
+        merged = self._sanitize_final_draft_document(suggested_document)
+        merged_document = merged
+        if current_document is not None and hasattr(current_document, "model_validate"):
+            try:
+                merged_document = current_document.__class__.model_validate(merged)
+            except ValidationError as exc:
+                logger.exception(
+                    "apply_suggestion validation failed",
+                    session_id=getattr(context, "session_id", None),
+                    suggestion_id=suggestion_id,
+                    document=merged,
+                    current_document=self._document_to_payload(current_document),
+                )
+                raise
+        context.document = merged_document
         if hasattr(session, "_coordinator"):
-            session._coordinator.context.document = merged
+            session._coordinator.context.document = merged_document
             session._coordinator.context.latest_suggestion_id = suggestion_id
             session._coordinator.context.latest_suggestion = None
-        diff_summary = self._diff_documents(current_payload, self._document_to_payload(merged))
+        diff_summary = self._diff_documents(current_payload, self._document_to_payload(merged_document))
         pending_items = []
         if hasattr(session, "_coordinator") and getattr(session._coordinator, "_skill_manager", None) is not None:
             pending_items = session._coordinator._derive_pending_items(
                 context.skill_name or "generic",
-                merged,
+                merged_document,
                 [],
             )
         return {
             "session_id": getattr(context, "session_id", None),
             "status": "applied",
             "current_stage": getattr(context, "stage", "start"),
-            "document": self._document_to_payload(merged),
+            "document": self._document_to_payload(merged_document),
             "diff_summary": diff_summary,
             "pending_items": [item.model_dump() for item in pending_items],
             "notes": [f"applied suggestion {suggestion_id}"] if suggestion_id else [],
@@ -269,41 +355,31 @@ class StructuringEngine:
             "llm_parse_error": None,
         }
 
-    def _normalize_suggestion_payload(
+    def _load_suggested_document(
         self,
-        current_payload: dict,
         payload: dict,
+        current_payload: dict,
         *,
-        raw_response: str | None = None,
-        parse_error: str | None = None,
-        scope: str = "all",
+        skill_name: str = "generic",
         strictness: str = "balanced",
+        scope: str = "all",
         include_test_cases: bool = True,
         include_logic: bool = True,
-        skill_name: str = "generic",
     ) -> dict:
         payload = payload if isinstance(payload, dict) else {}
-        notes = [str(note) for note in payload.get("notes", []) if note is not None]
-        assumptions = [str(item) for item in payload.get("assumptions", []) if item is not None]
-        remaining_gaps = payload.get("remaining_gaps", [])
-        if not isinstance(remaining_gaps, list):
-            remaining_gaps = []
-
-        suggested_document = payload.get("suggested_document")
-        if suggested_document is None:
-            suggested_document = payload.get("document")
-        if suggested_document is None:
-            suggested_document = current_payload
-        if hasattr(suggested_document, "model_dump"):
-            suggested_document = suggested_document.model_dump(exclude_none=True)
-        if not isinstance(suggested_document, dict):
-            suggested_document = current_payload
-        if not self._looks_like_draft_payload(suggested_document):
-            suggested_document = current_payload
-        suggested_document = self._normalize_draft_like_payload(suggested_document)
-        suggested_document = self._coerce_suggestion_to_draft(
+        suggested_payload = payload.get("suggested_document")
+        if suggested_payload is None:
+            raise ValueError("suggest-final requires a suggested_document object in the tool response")
+        if hasattr(suggested_payload, "model_dump"):
+            suggested_payload = suggested_payload.model_dump(exclude_none=True)
+        if not isinstance(suggested_payload, dict):
+            raise ValueError("suggested_document must be an object")
+        if not self._looks_like_draft_payload(suggested_payload):
+            raise ValueError("suggested_document must look like a RequirementDraft payload")
+        suggested_payload = self._normalize_draft_like_payload(suggested_payload)
+        return self._coerce_suggestion_to_draft(
             current_payload,
-            suggested_document,
+            suggested_payload,
             skill_name=skill_name,
             strictness=strictness,
             scope=scope,
@@ -311,25 +387,59 @@ class StructuringEngine:
             include_logic=include_logic,
         )
 
-        status = "suggested"
-        if parse_error:
-            notes.append(f"LLM parse error: {parse_error}")
-
-        if not notes:
-            notes = self._suggestion_notes(scope, strictness, include_test_cases, include_logic, remaining_gaps)
-
-        if not remaining_gaps:
-            remaining_gaps = self._remaining_gaps_from_document(suggested_document)
-
-        return {
-            "status": status,
-            "suggested_document": suggested_document,
-            "remaining_gaps": remaining_gaps,
-            "notes": notes,
-            "assumptions": assumptions,
-            "raw_response": raw_response,
-            "parse_error": parse_error,
-        }
+    def _complete_suggestion_document(
+        self,
+        current_payload: dict,
+        suggested_payload: dict,
+        *,
+        skill_name: str,
+        strictness: str,
+        scope: str,
+        include_test_cases: bool,
+        include_logic: bool,
+    ) -> dict:
+        base = self._build_requirement_template()
+        candidate = self._merge_document_template(base, current_payload if isinstance(current_payload, dict) else {})
+        candidate = self._merge_document_template(candidate, suggested_payload if isinstance(suggested_payload, dict) else {})
+        candidate = self._coerce_suggestion_to_draft(
+            current_payload,
+            candidate,
+            skill_name=skill_name,
+            strictness=strictness,
+            scope=scope,
+            include_test_cases=include_test_cases,
+            include_logic=include_logic,
+        )
+        candidate = self._sanitize_final_draft_document(candidate)
+        template = self._build_requirement_template()
+        completed = self._merge_document_template(template, candidate)
+        try:
+            validated = RequirementDraft.model_validate(completed)
+            final_candidate = self._merge_document_template(template, validated.model_dump(exclude_none=False))
+            final_candidate = self._coerce_suggestion_to_draft(
+                current_payload,
+                final_candidate,
+                skill_name=skill_name,
+                strictness=strictness,
+                scope=scope,
+                include_test_cases=include_test_cases,
+                include_logic=include_logic,
+            )
+            return self._merge_document_template(template, final_candidate)
+        except ValidationError:
+            fallback = self._merge_document_template(template, current_payload if isinstance(current_payload, dict) else {})
+            validated = RequirementDraft.model_validate(fallback)
+            final_candidate = self._merge_document_template(template, validated.model_dump(exclude_none=False))
+            final_candidate = self._coerce_suggestion_to_draft(
+                current_payload,
+                final_candidate,
+                skill_name=skill_name,
+                strictness=strictness,
+                scope=scope,
+                include_test_cases=include_test_cases,
+                include_logic=include_logic,
+            )
+            return self._merge_document_template(template, final_candidate)
 
     def _build_context(
         self,
@@ -347,6 +457,26 @@ class StructuringEngine:
             conversation_history=[ConversationTurn(role="user", content=user_input)],
             similar_cases=similar_cases,
         )
+
+    def _document_summary(self, document) -> dict:
+        if document is None:
+            return {"present": False}
+        payload = document.model_dump(exclude_none=True) if hasattr(document, "model_dump") else document if isinstance(document, dict) else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        return {
+            "present": True,
+            "schema_version": payload.get("schema_version"),
+            "activity": bool(payload.get("activity")),
+            "checkin": bool(payload.get("checkin")),
+            "time": bool(payload.get("time")),
+            "eligibility": bool(payload.get("eligibility")),
+            "participation": bool(payload.get("participation")),
+            "source_facts": len(payload.get("source_facts") or []),
+            "derived_logic": len(payload.get("derived_logic") or []),
+            "test_cases": len(payload.get("test_cases") or []),
+            "atomic_action_plans": len(payload.get("atomic_action_plans") or []),
+        }
 
     def _extract_requirement(self, context: PromptContext) -> tuple[ExtractionResult, dict]:
         if hasattr(self._ai, "chat_with_tool"):
@@ -376,6 +506,7 @@ class StructuringEngine:
         *,
         raw_response: str | None = None,
         parse_error: str | None = None,
+        strict_document: bool = False,
     ) -> dict:
         payload = self._normalize_llm_keys(payload)
         missing_required = self._missing_extraction_keys(payload)
@@ -388,7 +519,11 @@ class StructuringEngine:
 
         document = payload.get("document")
         if document is None:
-            document = self._build_document_from_flat(context)
+            if strict_document:
+                missing_required.append("document")
+                document = None
+            else:
+                document = self._build_document_from_flat(context)
         elif self._document_requires_draft_status(document):
             status = "need_more_info"
             document = self._normalize_draft_document(document)
@@ -418,6 +553,8 @@ class StructuringEngine:
             notes.append(f"LLM parse error: {parse_error}")
         if missing_required:
             notes.append("LLM tool output incomplete: missing required fields " + ", ".join(missing_required))
+            if strict_document and "document" in missing_required:
+                raise ValueError("LLM tool output incomplete: missing required fields document")
 
         return {
             "status": status,
@@ -626,13 +763,14 @@ class StructuringEngine:
 
     def _normalize_test_case_item(self, item):
         if not isinstance(item, dict):
-            return item
-        key_map = {"id": "case_id", "caseId": "case_id", "scenario": "title"}
+            text = str(item).strip()
+            return {"case_id": None, "title": text, "test_level": "ui", "priority": "P1", "type": "positive"} if text else item
+        key_map = {"id": "case_id", "caseId": "case_id", "scenario": "title", "name": "title"}
         normalized = {key_map.get(k, k): v for k, v in item.items()}
-        if isinstance(normalized.get("preconditions"), list):
-            normalized["preconditions"] = [self._normalize_precondition_item(entry) for entry in normalized["preconditions"]]
-        if isinstance(normalized.get("steps"), list):
-            normalized["steps"] = [self._normalize_test_step_item(entry) for entry in normalized["steps"]]
+        normalized.pop("scenario", None)
+        normalized.pop("name", None)
+        normalized["preconditions"] = self._normalize_precondition_list(normalized.get("preconditions"))
+        normalized["steps"] = self._normalize_test_step_list(normalized.get("steps"))
         if isinstance(normalized.get("assertions"), list):
             normalized["assertions"] = [self._normalize_test_assertion_item(entry) for entry in normalized["assertions"]]
         if isinstance(normalized.get("test_data"), list):
@@ -646,13 +784,40 @@ class StructuringEngine:
                 normalized["tags"] = [group]
         return normalized
 
+    def _normalize_precondition_list(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            value = [value]
+        return [self._normalize_precondition_item(entry) for entry in value if entry is not None]
+
+    def _normalize_test_step_list(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            value = [value]
+        return [self._normalize_test_step_item(entry) for entry in value if entry is not None]
+
     def _normalize_precondition_item(self, item):
         if not isinstance(item, dict):
-            return item
+            text = str(item).strip()
+            return {
+                "kind": "account_state",
+                "scope": "test_case",
+                "value": text,
+                "must_be_true": True,
+                "blocking": True,
+                "priority": "high",
+                "notes": [],
+            } if text else item
         normalized = dict(item)
         if normalized.get("kind") == "state":
             normalized["kind"] = "account_state"
+        if normalized.get("kind") == "text":
+            normalized["kind"] = "account_state"
         normalized.setdefault("scope", "test_case")
+        if "value" not in normalized:
+            normalized["value"] = normalized.get("text") or normalized.get("name") or normalized.get("condition") or normalized.get("requirement")
         normalized.setdefault("must_be_true", True)
         normalized.setdefault("blocking", True)
         normalized.setdefault("priority", "high")
@@ -661,11 +826,27 @@ class StructuringEngine:
 
     def _normalize_test_step_item(self, item):
         if not isinstance(item, dict):
-            return item
+            text = str(item).strip()
+            return {
+                "kind": "click",
+                "scope": "test_case",
+                "action": text,
+                "target": None,
+                "expected": None,
+                "must_be_true": True,
+                "blocking": True,
+                "priority": "high",
+                "notes": [],
+            } if text else item
         normalized = dict(item)
+        normalized.pop("order", None)
         if not normalized.get("kind"):
             normalized["kind"] = "assert" if normalized.get("expected") is not None else "click"
         normalized.setdefault("scope", "test_case")
+        if "action" not in normalized:
+            normalized["action"] = normalized.get("text") or normalized.get("name")
+        if "target" not in normalized and normalized.get("selector") is not None:
+            normalized["target"] = normalized.get("selector")
         normalized.setdefault("must_be_true", True)
         normalized.setdefault("blocking", True)
         normalized.setdefault("priority", "high")
@@ -676,17 +857,63 @@ class StructuringEngine:
         if not isinstance(item, dict):
             return item
         normalized = dict(item)
-        if not normalized.get("kind"):
-            normalized["kind"] = "state"
-        normalized.setdefault("scope", "test_case")
-        normalized.setdefault("notes", [])
+        if "kind" in normalized and "assert_type" not in normalized:
+            normalized["assert_type"] = normalized.pop("kind")
+        if "description" in normalized and "expected_value" not in normalized:
+            normalized["expected_value"] = normalized.pop("description")
+        if "field" in normalized and "target" not in normalized:
+            normalized["target"] = normalized.pop("field")
+        if "key" in normalized and "target" not in normalized:
+            normalized["target"] = normalized.pop("key")
+        if "operator" in normalized:
+            normalized.pop("operator")
+        if "expected" in normalized and "expected_value" not in normalized:
+            normalized["expected_value"] = normalized.pop("expected")
+        normalized.setdefault("assert_type", "state")
         return normalized
 
     def _normalize_test_data_item(self, item):
         if not isinstance(item, dict):
             return item
         normalized = dict(item)
+        if "field" in normalized and "name" not in normalized:
+            normalized["name"] = normalized.pop("field")
+        if "key" in normalized and "name" not in normalized:
+            normalized["name"] = normalized.pop("key")
         normalized.setdefault("value", None)
+        return normalized
+
+    def _normalize_rule_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"when": text, "then": text} if text else item
+        normalized = dict(item)
+        if "action" in normalized and "then" not in normalized:
+            normalized["then"] = normalized.pop("action")
+        if "condition" in normalized and "when" not in normalized:
+            normalized["when"] = normalized.pop("condition")
+        return normalized
+
+    def _normalize_state_change_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"field": text, "from": "", "to": ""} if text else item
+        normalized = dict(item)
+        if "before" in normalized and "from" not in normalized:
+            normalized["from"] = normalized.pop("before")
+        if "after" in normalized and "to" not in normalized:
+            normalized["to"] = normalized.pop("after")
+        return normalized
+
+    def _normalize_branch_rule_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"when": text, "then": text} if text else item
+        normalized = dict(item)
+        if "action" in normalized and "then" not in normalized:
+            normalized["then"] = normalized.pop("action")
+        if "condition" in normalized and "when" not in normalized:
+            normalized["when"] = normalized.pop("condition")
         return normalized
 
     def _normalize_pending_item(self, item):
@@ -866,13 +1093,20 @@ class StructuringEngine:
         if isinstance(metadata, dict):
             base = dict(metadata)
         now = datetime.now(timezone.utc).astimezone().isoformat()
-        base.setdefault("project_id", "demo")
-        base.setdefault("requirement_id", f"REQ-{uuid4().hex[:8].upper()}")
-        base.setdefault("source_type", "ai_suggested")
-        base.setdefault("source_uri", "")
-        base.setdefault("language", "zh-CN")
-        base.setdefault("generated_at", now)
-        base.setdefault("schema_source", f"suggest_final:{skill_name}")
+        if not base.get("project_id"):
+            base["project_id"] = "demo"
+        if not base.get("requirement_id"):
+            base["requirement_id"] = f"REQ-{uuid4().hex[:8].upper()}"
+        if not base.get("source_type"):
+            base["source_type"] = "ai_suggested"
+        if base.get("source_uri") is None:
+            base["source_uri"] = ""
+        if not base.get("language"):
+            base["language"] = "zh-CN"
+        if not base.get("generated_at"):
+            base["generated_at"] = now
+        if not base.get("schema_source"):
+            base["schema_source"] = f"suggest_final:{skill_name}"
         return base
 
     def _fill_ids_and_defaults(self, payload: dict, *, strictness: str) -> dict:
@@ -882,7 +1116,7 @@ class StructuringEngine:
             if not isinstance(item, dict):
                 continue
             normalized = dict(item)
-            normalized.setdefault("fact_id", f"F-{idx:03d}")
+            normalized["fact_id"] = self._normalize_prefixed_id(normalized.get("fact_id") or f"F-{idx:03d}", "SF", "F")
             if not normalized.get("fact_type"):
                 normalized["fact_type"] = "feature"
             if not normalized.get("text"):
@@ -896,7 +1130,7 @@ class StructuringEngine:
             if not isinstance(item, dict):
                 continue
             normalized = dict(item)
-            normalized.setdefault("logic_id", f"L-{idx:03d}")
+            normalized["logic_id"] = self._normalize_prefixed_id(normalized.get("logic_id") or f"L-{idx:03d}", "DL", "L")
             if not normalized.get("logic_type"):
                 normalized["logic_type"] = "mapping"
             if not normalized.get("name"):
@@ -911,7 +1145,7 @@ class StructuringEngine:
             if not isinstance(item, dict):
                 continue
             normalized = dict(item)
-            normalized.setdefault("case_id", f"TC-{idx:03d}")
+            normalized["case_id"] = self._normalize_prefixed_id(normalized.get("case_id") or f"TC-{idx:03d}", "TC", "TC")
             normalized.setdefault("title", normalized.get("scenario") or normalized.get("name") or "Auto-filled test case")
             normalized.setdefault("test_level", "ui")
             normalized.setdefault("priority", "P1")
@@ -919,6 +1153,36 @@ class StructuringEngine:
             normalized.setdefault("confidence", 0.6 if strictness != "strict" else 0.75)
             test_cases.append(normalized)
         result["test_cases"] = test_cases
+
+        atomic_action_plans = []
+        for idx, item in enumerate(result.get("atomic_action_plans", []) or [], 1):
+            if not isinstance(item, dict):
+                continue
+            normalized = dict(item)
+            normalized.pop("name", None)
+            normalized.pop("trigger", None)
+            normalized.pop("steps", None)
+            normalized.pop("postconditions", None)
+            normalized.pop("rewards", None)
+            normalized.pop("group", None)
+            normalized["plan_id"] = self._normalize_prefixed_id(normalized.get("plan_id") or f"AP-{idx:03d}", "AAP", "AP")
+            if not normalized.get("title"):
+                normalized["title"] = normalized.get("name") or normalized.get("scenario") or "Auto-filled atomic action plan"
+            if not normalized.get("entry_point"):
+                normalized["entry_point"] = normalized.get("trigger") or normalized.get("start_state") or "start"
+            normalized["preconditions"] = self._normalize_precondition_list(normalized.get("preconditions"))
+            route_steps = normalized.get("route_steps")
+            if route_steps is None:
+                route_steps = normalized.get("steps")
+            normalized["route_steps"] = self._normalize_route_step_list(route_steps)
+            normalized["fallback_steps"] = self._normalize_route_step_list(normalized.get("fallback_steps"))
+            expected_outcomes = normalized.get("expected_outcomes")
+            if expected_outcomes is None:
+                expected_outcomes = normalized.get("postconditions") or normalized.get("rewards")
+            normalized["expected_outcomes"] = self._normalize_string_list(expected_outcomes)
+            normalized.setdefault("confidence", 0.55 if strictness != "strict" else 0.7)
+            atomic_action_plans.append(normalized)
+        result["atomic_action_plans"] = atomic_action_plans
 
         return result
 
@@ -934,7 +1198,252 @@ class StructuringEngine:
             normalized["derived_logic"] = [item.model_dump(exclude_none=True) if hasattr(item, "model_dump") else item for item in normalized["derived_logic"] if isinstance(item, (dict, BaseModel))]
         if isinstance(normalized.get("test_cases"), list):
             normalized["test_cases"] = [item.model_dump(exclude_none=True) if hasattr(item, "model_dump") else item for item in normalized["test_cases"] if isinstance(item, (dict, BaseModel))]
+            normalized["test_cases"] = [
+                self._normalize_test_case_item(item) if isinstance(item, dict) else item
+                for item in normalized["test_cases"]
+            ]
+        if isinstance(normalized.get("atomic_action_plans"), list):
+            normalized["atomic_action_plans"] = [item.model_dump(exclude_none=True) if hasattr(item, "model_dump") else item for item in normalized["atomic_action_plans"] if isinstance(item, (dict, BaseModel))]
+            normalized["atomic_action_plans"] = [
+                self._normalize_atomic_action_plan_item(item) if isinstance(item, dict) else item
+                for item in normalized["atomic_action_plans"]
+            ]
         return normalized
+
+    def _normalize_atomic_action_plan_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"plan_id": None, "title": text, "entry_point": "start", "expected_outcomes": []} if text else item
+        key_map = {"id": "plan_id", "planId": "plan_id", "name": "title", "trigger": "entry_point", "steps": "route_steps", "postconditions": "expected_outcomes", "rewards": "expected_outcomes"}
+        normalized = {key_map.get(k, k): v for k, v in item.items()}
+        for key in ("name", "trigger", "steps", "postconditions", "rewards", "group", "scenario"):
+            normalized.pop(key, None)
+        normalized["preconditions"] = self._normalize_precondition_list(normalized.get("preconditions"))
+        normalized["route_steps"] = self._normalize_route_step_list(normalized.get("route_steps"))
+        normalized["fallback_steps"] = self._normalize_route_step_list(normalized.get("fallback_steps"))
+        normalized["expected_outcomes"] = self._normalize_string_list(normalized.get("expected_outcomes"))
+        return normalized
+
+    def _stringify_value(self, value) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (int, float, bool)):
+            return str(value)
+        return json.dumps(value, ensure_ascii=False)
+
+    @staticmethod
+    def _normalize_prefixed_id(value: str, old_prefix: str, new_prefix: str) -> str:
+        text = str(value).strip()
+        match = re.match(rf"^{re.escape(old_prefix)}[-_]?(\d+)$", text, re.IGNORECASE)
+        if match:
+            return f"{new_prefix}-{int(match.group(1)):03d}"
+        match = re.match(rf"^{re.escape(new_prefix)}[-_]?(\d+)$", text, re.IGNORECASE)
+        if match:
+            return f"{new_prefix}-{int(match.group(1)):03d}"
+        return text
+
+    def _normalize_route_step_list(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            value = [value]
+        return [self._normalize_route_step_item(entry) for entry in value if entry is not None]
+
+    def _normalize_route_step_item(self, item):
+        if not isinstance(item, dict):
+            text = str(item).strip()
+            return {"kind": "click", "action": text, "notes": []} if text else item
+        normalized = dict(item)
+        normalized.pop("order", None)
+        if not normalized.get("kind"):
+            normalized["kind"] = "click" if normalized.get("action") else "navigate"
+        if "action" not in normalized:
+            normalized["action"] = normalized.get("text") or normalized.get("name")
+        normalized.setdefault("notes", [])
+        return normalized
+
+    def _normalize_string_list(self, value):
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item) for item in value if item is not None and str(item).strip()]
+        text = str(value).strip()
+        return [text] if text else []
+
+    def _sanitize_final_draft_document(self, document: dict) -> dict:
+        if not isinstance(document, dict):
+            return {}
+        normalized = self._normalize_draft_document(document)
+        sanitized: dict = {}
+        sanitized["schema_version"] = "1.0"
+        if isinstance(normalized.get("metadata"), dict):
+            sanitized["metadata"] = self._sanitize_metadata(normalized["metadata"])
+        for key in ("activity", "checkin", "time", "eligibility", "participation", "data_requirements"):
+            value = normalized.get(key)
+            if isinstance(value, dict):
+                sanitized[key] = self._sanitize_simple_section(key, value)
+        if isinstance(normalized.get("exception_rules"), list):
+            sanitized["exception_rules"] = [self._sanitize_exception_rule(item) for item in normalized["exception_rules"] if isinstance(item, dict)]
+        if isinstance(normalized.get("source_facts"), list):
+            sanitized["source_facts"] = [self._sanitize_source_fact(item) for item in normalized["source_facts"] if isinstance(item, dict)]
+        if isinstance(normalized.get("derived_logic"), list):
+            sanitized["derived_logic"] = [self._sanitize_derived_logic(item) for item in normalized["derived_logic"] if isinstance(item, dict)]
+        if isinstance(normalized.get("test_cases"), list):
+            sanitized["test_cases"] = [self._sanitize_test_case(item) for item in normalized["test_cases"] if isinstance(item, dict)]
+        if isinstance(normalized.get("atomic_action_plans"), list):
+            sanitized["atomic_action_plans"] = [self._sanitize_atomic_action_plan(item) for item in normalized["atomic_action_plans"] if isinstance(item, dict)]
+        return sanitized
+
+    def _sanitize_metadata(self, metadata: dict) -> dict:
+        allowed = {"project_id", "requirement_id", "source_type", "source_uri", "language", "generated_at", "schema_source"}
+        return {key: metadata.get(key) for key in allowed if metadata.get(key) is not None}
+
+    def _sanitize_simple_section(self, section: str, value: dict) -> dict:
+        allowed_map = {
+            "activity": {"name", "activity_type", "scope", "entry_point", "summary", "confidence"},
+            "checkin": {"method", "trigger", "login_required", "device_required", "conditions"},
+            "time": {"start", "end", "start_time", "end_time", "timezone", "recurrence", "window_desc"},
+            "eligibility": {"user_scope", "account_status", "region", "level_requirement", "other_constraints"},
+            "participation": {"mode", "times_limit", "repeatable", "notes"},
+            "data_requirements": {"required_fields", "optional_fields", "source_systems", "validation_notes"},
+        }
+        allowed = allowed_map.get(section, set())
+        return {key: value.get(key) for key in allowed if key in value and value.get(key) is not None}
+
+    def _sanitize_exception_rule(self, item: dict) -> dict:
+        allowed = {"rule", "condition", "effect", "priority"}
+        sanitized = {key: item.get(key) for key in allowed if item.get(key) is not None}
+        if "rule" not in sanitized:
+            sanitized["rule"] = item.get("action") or item.get("name") or item.get("description") or item.get("condition") or "Auto-filled rule"
+        if "effect" not in sanitized:
+            sanitized["effect"] = item.get("action") or item.get("description") or item.get("rule") or "Auto-filled effect"
+        return sanitized
+
+    def _sanitize_source_fact(self, item: dict) -> dict:
+        allowed = {"fact_id", "fact_type", "text", "evidence", "confidence"}
+        sanitized = {key: item.get(key) for key in allowed if item.get(key) is not None}
+        if isinstance(sanitized.get("fact_id"), str):
+            sanitized["fact_id"] = self._normalize_prefixed_id(sanitized["fact_id"], "SF", "F")
+        return sanitized
+
+    def _sanitize_derived_logic(self, item: dict) -> dict:
+        allowed = {"logic_id", "logic_type", "name", "source_fact_ids", "preconditions", "rules", "state_changes", "exceptions", "confidence"}
+        sanitized = {key: item.get(key) for key in allowed if item.get(key) is not None}
+        if isinstance(sanitized.get("logic_id"), str):
+            sanitized["logic_id"] = self._normalize_prefixed_id(sanitized["logic_id"], "DL", "L")
+        if isinstance(sanitized.get("source_fact_ids"), list):
+            sanitized["source_fact_ids"] = [self._normalize_prefixed_id(str(item), "SF", "F") for item in sanitized["source_fact_ids"] if item is not None]
+        if isinstance(sanitized.get("rules"), list):
+            sanitized["rules"] = [self._normalize_rule_item(item) for item in sanitized["rules"] if isinstance(item, dict)]
+        if isinstance(sanitized.get("state_changes"), list):
+            sanitized["state_changes"] = [self._normalize_state_change_item(item) for item in sanitized["state_changes"] if isinstance(item, dict)]
+        if isinstance(sanitized.get("exceptions"), list):
+            sanitized["exceptions"] = [self._stringify_value(item) for item in sanitized["exceptions"] if item is not None]
+        return sanitized
+
+    def _sanitize_test_case(self, item: dict) -> dict:
+        allowed = {"case_id", "title", "test_level", "priority", "type", "linked_logic_ids", "preconditions", "test_data", "steps", "assertions", "postconditions", "tags", "expected", "confidence"}
+        sanitized = {key: item.get(key) for key in allowed if item.get(key) is not None}
+        if isinstance(sanitized.get("case_id"), str):
+            sanitized["case_id"] = self._normalize_prefixed_id(sanitized["case_id"], "TC", "TC")
+        if isinstance(sanitized.get("linked_logic_ids"), list):
+            sanitized["linked_logic_ids"] = [self._normalize_prefixed_id(str(item), "DL", "L") for item in sanitized["linked_logic_ids"] if item is not None]
+        if "preconditions" in sanitized:
+            sanitized["preconditions"] = self._normalize_precondition_list(sanitized["preconditions"])
+        if "steps" in sanitized:
+            sanitized["steps"] = self._normalize_test_step_list(sanitized["steps"])
+        if "test_data" in sanitized:
+            sanitized["test_data"] = [self._normalize_test_data_item(entry) for entry in sanitized["test_data"] if entry is not None]
+        if "assertions" in sanitized:
+            sanitized["assertions"] = [self._normalize_test_assertion_item(entry) for entry in sanitized["assertions"] if entry is not None]
+        if "postconditions" in sanitized and not isinstance(sanitized["postconditions"], list):
+            sanitized["postconditions"] = self._normalize_string_list(sanitized["postconditions"])
+        if "tags" in sanitized and not isinstance(sanitized["tags"], list):
+            sanitized["tags"] = self._normalize_string_list(sanitized["tags"])
+        if "expected" in sanitized and not isinstance(sanitized["expected"], str):
+            sanitized["expected"] = self._stringify_value(sanitized["expected"])
+        return sanitized
+
+    def _sanitize_atomic_action_plan(self, item: dict) -> dict:
+        allowed = {"plan_id", "case_id", "title", "start_state", "entry_point", "preconditions", "route_steps", "branch_rules", "fallback_steps", "expected_outcomes", "confidence"}
+        sanitized = {key: item.get(key) for key in allowed if item.get(key) is not None}
+        if isinstance(sanitized.get("plan_id"), str):
+            sanitized["plan_id"] = self._normalize_prefixed_id(sanitized["plan_id"], "AAP", "AP")
+        if isinstance(sanitized.get("case_id"), str):
+            sanitized["case_id"] = self._normalize_prefixed_id(sanitized["case_id"], "TC", "TC")
+        if "preconditions" in sanitized:
+            sanitized["preconditions"] = self._normalize_precondition_list(sanitized["preconditions"])
+        if "route_steps" in sanitized:
+            sanitized["route_steps"] = self._normalize_route_step_list(sanitized["route_steps"])
+        if "fallback_steps" in sanitized:
+            sanitized["fallback_steps"] = self._normalize_route_step_list(sanitized["fallback_steps"])
+        if "branch_rules" in sanitized and isinstance(sanitized["branch_rules"], list):
+            sanitized["branch_rules"] = [self._normalize_branch_rule_item(item) for item in sanitized["branch_rules"] if isinstance(item, dict)]
+        if "expected_outcomes" in sanitized and not isinstance(sanitized["expected_outcomes"], list):
+            sanitized["expected_outcomes"] = self._normalize_string_list(sanitized["expected_outcomes"])
+        return sanitized
+
+    def _build_requirement_template(self) -> dict:
+        return self._template_for_model(RequirementDraft)
+
+    def _template_for_model(self, model_cls) -> dict:
+        template = {}
+        for name, field in model_cls.model_fields.items():
+            alias = field.alias or name
+            template[alias] = self._template_for_field(field.annotation, field)
+        return template
+
+    def _template_for_field(self, annotation, field):
+        origin = get_origin(annotation)
+        args = get_args(annotation)
+        if origin is list:
+            return []
+        if origin is dict:
+            return {}
+        nested = self._extract_model_class(annotation)
+        if nested is not None:
+            return self._template_for_model(nested)
+        default = field.default
+        if default is not None:
+            return default
+        if field.default_factory is not None:
+            try:
+                return field.default_factory()
+            except TypeError:
+                return None
+        return None
+
+    def _extract_model_class(self, annotation):
+        origin = get_origin(annotation)
+        if origin is None:
+            return annotation if isinstance(annotation, type) and issubclass(annotation, BaseModel) else None
+        for arg in get_args(annotation):
+            if isinstance(arg, type) and issubclass(arg, BaseModel):
+                return arg
+        return None
+
+    def _merge_document_template(self, base: dict, overlay: dict) -> dict:
+        if not isinstance(base, dict):
+            return overlay if isinstance(overlay, dict) else {}
+        result = dict(base)
+        if not isinstance(overlay, dict):
+            return result
+        for key, value in overlay.items():
+            if key not in result:
+                result[key] = value
+                continue
+            if isinstance(result[key], dict) and isinstance(value, dict):
+                result[key] = self._merge_document_template(result[key], value)
+            elif isinstance(result[key], list) and isinstance(value, list):
+                if result[key] and isinstance(result[key][0], dict):
+                    result[key] = [self._merge_document_template(result[key][0], item) if isinstance(item, dict) else item for item in value]
+                else:
+                    result[key] = value
+            elif value is not None:
+                result[key] = value
+        return result
 
     def _coerce_suggestion_to_draft(
         self,
@@ -947,25 +1456,18 @@ class StructuringEngine:
         include_test_cases: bool,
         include_logic: bool,
     ) -> dict:
-        base = current_payload if isinstance(current_payload, dict) else {}
         candidate = suggested_payload if isinstance(suggested_payload, dict) else {}
         candidate = dict(candidate)
-        candidate.pop("atomic_action_plans", None)
-        candidate.pop("exception_rules", None)
-        try:
-            merged = merge_requirement_draft(base, candidate).model_dump(exclude_none=True)
-        except Exception:
-            merged = dict(base)
-        merged.setdefault("schema_version", "draft")
-        merged["metadata"] = self._fill_metadata(merged.get("metadata"), skill_name)
+        candidate.setdefault("schema_version", "draft")
+        candidate["metadata"] = self._fill_metadata(candidate.get("metadata"), skill_name)
         if not include_logic:
-            merged["derived_logic"] = []
+            candidate["derived_logic"] = []
         if not include_test_cases:
-            merged["test_cases"] = []
-        merged = self._fill_ids_and_defaults(merged, strictness=strictness)
+            candidate["test_cases"] = []
+        candidate = self._fill_ids_and_defaults(candidate, strictness=strictness)
         if scope == "requirement":
-            merged["test_cases"] = merged.get("test_cases", [])
-        return merged
+            candidate["test_cases"] = candidate.get("test_cases", [])
+        return candidate
 
     @staticmethod
     def _looks_like_draft_payload(payload: dict) -> bool:
@@ -997,22 +1499,54 @@ class StructuringEngine:
                 for key in keys:
                     next_path = f"{path}.{key}" if path else key
                     if key not in left:
-                        diffs.append({"path": next_path, "change_type": "added", "source": "model", "after": right[key]})
+                        diffs.append(
+                            {
+                                "path": next_path,
+                                "change_type": "added",
+                                "current": None,
+                                "suggested": right[key],
+                                "label": "added",
+                            }
+                        )
                     elif key not in right:
-                        diffs.append({"path": next_path, "change_type": "removed", "source": "system", "before": left[key]})
+                        diffs.append(
+                            {
+                                "path": next_path,
+                                "change_type": "removed",
+                                "current": left[key],
+                                "suggested": None,
+                                "label": "removed",
+                            }
+                        )
                     else:
                         walk(next_path, left[key], right[key])
                 return
             if isinstance(left, list) and isinstance(right, list):
                 if len(left) != len(right):
-                    diffs.append({"path": path, "change_type": "updated", "source": "model", "before": left, "after": right})
+                    diffs.append(
+                        {
+                            "path": path,
+                            "change_type": "updated",
+                            "current": left,
+                            "suggested": right,
+                            "label": "updated",
+                        }
+                    )
                     return
                 for idx, (l_item, r_item) in enumerate(zip(left, right)):
                     walk(f"{path}[{idx}]", l_item, r_item)
                 return
             if left != right:
-                change_type = "filled" if left in (None, "", [], {}) and right not in (None, "", [], {}) else "updated"
-                diffs.append({"path": path, "change_type": change_type, "source": "model", "before": left, "after": right})
+                change_type = "added" if left in (None, "", [], {}) and right not in (None, "", [], {}) else "updated"
+                diffs.append(
+                    {
+                        "path": path,
+                        "change_type": change_type,
+                        "current": left,
+                        "suggested": right,
+                        "label": change_type,
+                    }
+                )
 
         walk("", current, suggested)
         return diffs
@@ -1054,5 +1588,14 @@ class StructuringEngine:
             notes.append(f"remaining gaps: {len(remaining_gaps)}")
         return notes
 
+    @staticmethod
+    def _suggestion_needs_required_sections(document: dict, *, include_test_cases: bool, include_logic: bool) -> bool:
+        if not isinstance(document, dict):
+            return True
+        if include_test_cases and not document.get("test_cases"):
+            return True
+        if include_logic and not document.get("atomic_action_plans"):
+            return True
+        return False
 
 __all__ = ["StructuringEngine"]

@@ -41,7 +41,7 @@ class ExtractorAgent:
             raw_response=trace.raw_response,
             parse_error=trace.parse_error,
         )
-        normalized = self._ensure_pending_items_or_retry(context, messages, normalized)
+        normalized = self._ensure_pending_items_or_notes(context, normalized)
         result = ExtractionResult.model_validate(normalized)
         return result, normalized.get("raw_fields", {})
 
@@ -61,7 +61,7 @@ class ExtractorAgent:
             raw_response=trace.raw_response,
             parse_error=trace.parse_error,
         )
-        normalized = self._ensure_patch_pending_items_or_retry(context, messages, normalized)
+        normalized = self._ensure_patch_pending_items_or_notes(context, normalized)
         result = ExtractionResult.model_validate(normalized)
         return result, normalized.get("raw_fields", {})
 
@@ -103,6 +103,7 @@ class ExtractorAgent:
             payload,
             raw_response=raw_response,
             parse_error=parse_error,
+            strict_document=True,
         )
 
     def _normalize_patch_payload(
@@ -123,10 +124,9 @@ class ExtractorAgent:
             parse_error=parse_error,
         )
 
-    def _ensure_pending_items_or_retry(
+    def _ensure_pending_items_or_notes(
         self,
         context: PromptContext,
-        messages: list[dict],
         normalized: dict,
     ) -> dict:
         if normalized.get("status") != "need_more_info":
@@ -139,34 +139,11 @@ class ExtractorAgent:
         synthesized = self._pending_items_from_notes(normalized.get("notes", []))
         if synthesized:
             normalized["pending_items"] = synthesized
-            return normalized
+        return normalized
 
-        retry_messages = [
-            *messages,
-            {
-                "role": "system",
-                "content": (
-                    "The previous tool output was incomplete. "
-                    "If the result is need_more_info, you must return a non-empty pending_items array. "
-                    "Each pending item must include path, status, reason, priority, source, quality, details, and blocking_by."
-                ),
-            },
-        ]
-        trace = self._extract_trace(retry_messages)
-        retried = self._normalize_payload(
-            context,
-            trace.parsed if isinstance(trace.parsed, dict) else {},
-            raw_response=trace.raw_response,
-            parse_error=trace.parse_error,
-        )
-        if retried.get("status") == "need_more_info" and not retried.get("pending_items"):
-            retried["pending_items"] = self._pending_items_from_notes(retried.get("notes", []))
-        return retried
-
-    def _ensure_patch_pending_items_or_retry(
+    def _ensure_patch_pending_items_or_notes(
         self,
         context: PromptContext,
-        messages: list[dict],
         normalized: dict,
     ) -> dict:
         if normalized.get("pending_items"):
@@ -174,28 +151,7 @@ class ExtractorAgent:
         synthesized = self._pending_items_from_notes(normalized.get("notes", []))
         if synthesized:
             normalized["pending_items"] = synthesized
-            return normalized
-        retry_messages = [
-            *messages,
-            {
-                "role": "system",
-                "content": (
-                    "The previous tool output was incomplete. "
-                    "If the result contains a document_patch, you must still return a non-empty pending_items array. "
-                    "Each pending item must include path, status, reason, priority, source, quality, details, and blocking_by."
-                ),
-            },
-        ]
-        trace = self._extract_patch_trace(retry_messages)
-        retried = self._normalize_patch_payload(
-            context,
-            trace.parsed if isinstance(trace.parsed, dict) else {},
-            raw_response=trace.raw_response,
-            parse_error=trace.parse_error,
-        )
-        if not retried.get("pending_items"):
-            retried["pending_items"] = self._pending_items_from_notes(retried.get("notes", []))
-        return retried
+        return normalized
 
     def _pending_items_from_notes(self, notes: list[str]) -> list[dict]:
         pending_items = []

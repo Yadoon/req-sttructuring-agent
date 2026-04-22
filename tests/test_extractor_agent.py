@@ -70,12 +70,30 @@ def test_extractor_agent_uses_tool_schema():
     assert result.status.value == "complete"
     assert raw_fields["document"]["metadata"]["project_id"] == "demo"
     assert ai.calls[0]["tool_name"] == "extract_requirement"
+    assert "document" in ai.calls[0]["tool_parameters"]["required"]
+    assert "pending_items" in ai.calls[0]["tool_parameters"]["required"]
     assert ai.calls[0]["tool_parameters"]["$defs"]["WorkflowStatus"]["enum"] == [
         "need_more_info",
         "complete",
         "invalid",
     ]
     assert ai.calls[0]["tool_parameters"]["$defs"]["RequirementDraft"]["type"] == "object"
+    assert ai.calls[0]["tool_parameters"]["$defs"]["RequirementDraft"]["required"] == [
+        "schema_version",
+        "metadata",
+        "activity",
+        "checkin",
+        "time",
+        "eligibility",
+        "participation",
+        "source_facts",
+        "pending_items",
+    ]
+    assert ai.calls[0]["tool_parameters"]["$defs"]["DraftMetadata"]["required"] == ["project_id"]
+    assert ai.calls[0]["tool_parameters"]["$defs"]["ActivityInfoDraft"]["required"] == ["name"]
+    assert ai.calls[0]["tool_parameters"]["$defs"]["CheckinInfoDraft"]["required"] == ["method"]
+    assert ai.calls[0]["tool_parameters"]["$defs"]["TimeInfoDraft"]["required"] == ["start", "end"]
+    assert ai.calls[0]["tool_parameters"]["$defs"]["SourceFactDraft"]["required"] == ["text"]
 
 
 def test_extractor_agent_uses_patch_schema_for_follow_up():
@@ -164,8 +182,8 @@ def test_extractor_agent_marks_minimal_tool_payload_invalid():
         }
     )
 
-    result, raw_fields = agent.extract(context)
-
-    assert result.status.value == "need_more_info"
-    assert raw_fields == {}
-    assert any("missing required fields" in note.lower() for note in result.notes)
+    try:
+        agent.extract(context)
+        assert False, "ExtractorAgent should reject payloads without document"
+    except ValueError as exc:
+        assert "missing required fields document" in str(exc)

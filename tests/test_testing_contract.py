@@ -41,6 +41,7 @@ def test_extraction_result_coerces_string_pending_items():
 def test_tool_specs_track_protocol_models():
     extraction_spec = build_extraction_tool_spec()
     atomic_spec = build_atomic_action_plan_tool_spec()
+    suggestion_spec = __import__("structuring.prompt", fromlist=["build_suggestion_tool_spec"]).build_suggestion_tool_spec()
 
     assert extraction_spec["name"] == "extract_requirement"
     assert "properties" in extraction_spec["parameters"]
@@ -51,6 +52,9 @@ def test_tool_specs_track_protocol_models():
     assert "route_steps" in atomic_spec["parameters"]["properties"]
     assert "branch_rules" in atomic_spec["parameters"]["properties"]
     assert "preconditions" in atomic_spec["parameters"]["properties"]
+    suggestion_props = suggestion_spec["parameters"]["properties"]
+    assert set(suggestion_props) == {"suggested_document"}
+    assert suggestion_props["suggested_document"].get("type") == "object"
 
 
 def test_provider_alias_defaults_to_anthropic_support():

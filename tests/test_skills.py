@@ -57,7 +57,7 @@ class TestSkillManager:
         assert "type" not in pending_items[0]
         assert "ask" not in pending_items[0]
 
-    def test_partial_fields(self):
+    def test_optional_fields(self):
         manager = SkillManager()
         extracted = {
             "activity": {"name": "每月签到礼包"},

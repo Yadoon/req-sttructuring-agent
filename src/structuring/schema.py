@@ -426,10 +426,10 @@ class TestCaseDraft(BaseModel):
     __test__ = False
 
     case_id: str | None = None
-    title: str | None = None
-    test_level: str | None = None
-    priority: str | None = None
-    type: str | None = None
+    title: str = Field(default="Auto-filled test case", min_length=1)
+    test_level: str = Field(default="auto", min_length=1)
+    priority: str = Field(default="P1", min_length=1)
+    type: str = Field(default="unspecified", min_length=1)
     linked_logic_ids: list[str] = Field(default_factory=list)
     preconditions: list[PreconditionDraft] = Field(default_factory=list)
     test_data: list[TestDataItemDraft] = Field(default_factory=list)
@@ -437,7 +437,7 @@ class TestCaseDraft(BaseModel):
     assertions: list[TestAssertionDraft] = Field(default_factory=list)
     postconditions: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
-    expected: str | None = None
+    expected: str = Field(default="Auto-filled expected result", min_length=1)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
@@ -470,8 +470,8 @@ class AtomicActionPlanDraft(BaseModel):
     plan_id: str | None = None
     case_id: str | None = None
     title: str = Field(min_length=1)
-    start_state: str | None = None
-    entry_point: str | None = None
+    start_state: str = Field(default="start", min_length=1)
+    entry_point: str = Field(default="start", min_length=1)
     preconditions: list[PreconditionDraft] = Field(default_factory=list)
     route_steps: list[RouteStepDraft] = Field(default_factory=list)
     branch_rules: list[BranchRuleDraft] = Field(default_factory=list)
@@ -609,13 +609,66 @@ def _sanitize_draft_patch(patch: dict[str, Any]) -> dict[str, Any]:
         elif key == "derived_logic" and isinstance(value, list):
             sanitized[key] = [_sanitize_model_patch(item, DerivedLogicDraft) for item in value if isinstance(item, dict)]
         elif key == "test_cases" and isinstance(value, list):
-            sanitized[key] = [_sanitize_model_patch(item, TestCaseDraft) for item in value if isinstance(item, dict)]
+            sanitized[key] = [_sanitize_test_case_patch(item) for item in value if isinstance(item, dict)]
         elif key == "atomic_action_plans" and isinstance(value, list):
             sanitized[key] = [_sanitize_model_patch(item, AtomicActionPlanDraft) for item in value if isinstance(item, dict)]
         elif key == "metadata" and isinstance(value, dict):
             sanitized[key] = _sanitize_model_patch(value, DraftMetadata)
         else:
             sanitized[key] = value
+    return sanitized
+
+
+def _sanitize_test_case_patch(item: dict[str, Any]) -> dict[str, Any]:
+    sanitized = _sanitize_model_patch(item, TestCaseDraft)
+    if "preconditions" in sanitized and isinstance(sanitized["preconditions"], list):
+        sanitized["preconditions"] = [_sanitize_precondition_patch(entry) for entry in sanitized["preconditions"] if isinstance(entry, dict)]
+    if "steps" in sanitized and isinstance(sanitized["steps"], list):
+        sanitized["steps"] = [_sanitize_test_step_patch(entry) for entry in sanitized["steps"] if isinstance(entry, dict)]
+    if "assertions" in sanitized and isinstance(sanitized["assertions"], list):
+        sanitized["assertions"] = [_sanitize_test_assertion_patch(entry) for entry in sanitized["assertions"] if isinstance(entry, dict)]
+    return sanitized
+
+
+def _sanitize_precondition_patch(item: dict[str, Any]) -> dict[str, Any]:
+    allowed = {"kind", "scope", "value", "must_be_true", "blocking", "priority", "notes", "text", "name", "condition", "requirement"}
+    sanitized = {key: item.get(key) for key in allowed if item.get(key) is not None}
+    if sanitized.get("kind") == "state":
+        sanitized["kind"] = "account_state"
+    if sanitized.get("kind") == "text":
+        sanitized["kind"] = "account_state"
+    sanitized.setdefault("scope", "test_case")
+    if "value" not in sanitized:
+        sanitized["value"] = sanitized.get("text") or sanitized.get("name") or sanitized.get("condition") or sanitized.get("requirement")
+    sanitized.setdefault("must_be_true", True)
+    sanitized.setdefault("blocking", True)
+    sanitized.setdefault("priority", "high")
+    sanitized.setdefault("notes", [])
+    return sanitized
+
+
+def _sanitize_test_step_patch(item: dict[str, Any]) -> dict[str, Any]:
+    allowed = {"kind", "scope", "action", "target", "expected", "must_be_true", "blocking", "priority", "notes", "text", "name", "selector"}
+    sanitized = {key: item.get(key) for key in allowed if item.get(key) is not None}
+    if not sanitized.get("kind"):
+        sanitized["kind"] = "assert" if sanitized.get("expected") is not None else "click"
+    sanitized.setdefault("scope", "test_case")
+    if "action" not in sanitized:
+        sanitized["action"] = sanitized.get("text") or sanitized.get("name")
+    if "target" not in sanitized and sanitized.get("selector") is not None:
+        sanitized["target"] = sanitized.get("selector")
+    sanitized.setdefault("must_be_true", True)
+    sanitized.setdefault("blocking", True)
+    sanitized.setdefault("priority", "high")
+    sanitized.setdefault("notes", [])
+    return sanitized
+
+
+def _sanitize_test_assertion_patch(item: dict[str, Any]) -> dict[str, Any]:
+    allowed = {"kind", "scope", "target", "expected_value", "notes", "description", "field", "key", "operator", "expected"}
+    sanitized = {key: item.get(key) for key in allowed if item.get(key) is not None}
+    if "kind" in sanitized and "assert_type" not in sanitized:
+        sanitized["kind"] = sanitized["kind"]
     return sanitized
 
 
@@ -731,6 +784,14 @@ def _materialize_test_case(item: dict) -> dict:
         return item
     normalized = dict(item)
     normalized.pop("expected", None)
+    if normalized.get("title") == "Auto-filled test case":
+        normalized.pop("title", None)
+    if normalized.get("test_level") == "auto":
+        normalized.pop("test_level", None)
+    if normalized.get("priority") == "P1":
+        normalized.pop("priority", None)
+    if normalized.get("type") == "unspecified":
+        normalized.pop("type", None)
     test_data = normalized.get("test_data", [])
     if isinstance(test_data, list):
         normalized["test_data"] = [_materialize_test_data_item(data) for data in test_data]

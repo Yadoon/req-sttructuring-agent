@@ -57,6 +57,11 @@ This repository uses a single response envelope for JSON APIs:
 - Do not duplicate the envelope in both middleware and route handlers.
 - Do not use top-level legacy response shapes for new endpoints.
 
+## Encoding Policy
+
+- Follow [`docs/agent-conventions.md`](/D:/Workplace/req-structuring-agent/docs/agent-conventions.md) for UTF-8 and text-editing rules.
+- Keep generated source files UTF-8 encoded.
+
 ## Verification
 
 The contract is covered by:
@@ -102,6 +107,30 @@ Use this list for frontend/backend handoff and smoke testing:
    - Expect `code != 0`.
    - Use `message` for the human-readable error.
    - Use `data` for error details when available.
+
+## Suggestion Diff Shape
+
+`POST /sessions/{session_id}/suggest-final` returns `diff_summary` as a list of display-ready change objects.
+
+Each item uses this shape:
+
+```json
+{
+  "path": "test_cases[0].title",
+  "change_type": "updated",
+  "current": "签到成功",
+  "suggested": "签到成功后领奖",
+  "label": "updated"
+}
+```
+
+Rules:
+
+- `path` identifies the field or list item being compared.
+- `change_type` is one of `added`, `updated`, or `removed`.
+- `current` is the current value from the session document.
+- `suggested` is the model-generated candidate value.
+- `label` is the UI-facing tag and currently mirrors `change_type`.
 
 ## Minimal Frontend Checklist
 

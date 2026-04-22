@@ -58,7 +58,15 @@ class StructuredConversation:
 
     def handle_input(self, user_input: str) -> dict:
         self._coordinator.record_user_input(user_input)
-        logger.info(f"structured conversation round={self.round} state={self.state.value}")
+        logger.info(
+            "StructuredConversation handle_input start: round={} state={} document_summary={} pending_items={} history_len={} input_len={}",
+            self.round,
+            self.state.value,
+            self._document_summary(self.document),
+            len(self._coordinator.context.pending_items),
+            len(self._coordinator.context.conversation_history),
+            len(user_input or ""),
+        )
 
         action = self._coordinator.turn_action()
         handlers = {
@@ -68,9 +76,21 @@ class StructuredConversation:
         handler = handlers.get(action)
         if handler is not None:
             return handler(user_input)
+        logger.info(
+            "StructuredConversation handle_input terminal: round={} state={} document_summary={}",
+            self.round,
+            self.state.value,
+            self._document_summary(self.document),
+        )
         return self._build_response("current session is complete", StructuredConversationState.COMPLETE)
 
     def _handle_first_input(self, user_input: str) -> dict:
+        logger.info(
+            "StructuredConversation first_input start: round={} state={} document_summary_before={}",
+            self.round,
+            self.state.value,
+            self._document_summary(self.document),
+        )
         document, skill_name, extraction = self._engine.process_structured(user_input)
 
         self._coordinator.update_extraction(skill_name, document, extraction)
@@ -94,6 +114,12 @@ class StructuredConversation:
             )
 
         message = self._format_pending_items_message(self._coordinator.context.pending_items)
+        logger.info(
+            "StructuredConversation first_input complete: state={} document_summary_after={} pending_items_after={}",
+            self.state.value,
+            self._document_summary(self.document),
+            len(self._coordinator.context.pending_items),
+        )
         return self._build_response(
             message,
             StructuredConversationState.NEED_MORE_INFO,
@@ -102,8 +128,21 @@ class StructuredConversation:
         )
 
     def _handle_refine(self, user_input: str) -> dict:
+        logger.info(
+            "StructuredConversation refine start: round={} state={} document_summary_before={} pending_items_before={}",
+            self.round,
+            self.state.value,
+            self._document_summary(self.document),
+            len(self._coordinator.context.pending_items),
+        )
         if self.round > self._max_rounds:
             self._coordinator.set_stage(StructuredConversationState.COMPLETE.value)
+            logger.info(
+                "StructuredConversation refine max_rounds: round={} state={} document_summary={}",
+                self.round,
+                self.state.value,
+                self._document_summary(self.document),
+            )
             return self._build_response(
                 "max rounds reached, closing this session",
                 StructuredConversationState.COMPLETE,
@@ -131,6 +170,12 @@ class StructuredConversation:
                     extraction=extraction,
                 )
             message = self._format_pending_items_message(self._coordinator.context.pending_items)
+            logger.info(
+                "StructuredConversation refine complete via initial extraction: state={} document_summary_after={} pending_items_after={}",
+                self.state.value,
+                self._document_summary(self.document),
+                len(self._coordinator.context.pending_items),
+            )
             return self._build_response(
                 message,
                 StructuredConversationState.NEED_MORE_INFO,
@@ -160,6 +205,12 @@ class StructuredConversation:
             )
 
         message = self._format_pending_items_message(self._coordinator.context.pending_items)
+        logger.info(
+            "StructuredConversation refine complete: state={} document_summary_after={} pending_items_after={}",
+            self.state.value,
+            self._document_summary(self.document),
+            len(self._coordinator.context.pending_items),
+        )
         return self._build_response(
             message,
             StructuredConversationState.NEED_MORE_INFO,
@@ -201,6 +252,27 @@ class StructuredConversation:
         if extraction.parse_error:
             parts.append(f"parse error: {extraction.parse_error}")
         return "\n".join(parts)
+
+    @staticmethod
+    def _document_summary(document) -> dict:
+        if document is None:
+            return {"present": False}
+        payload = document.model_dump(exclude_none=True) if hasattr(document, "model_dump") else document if isinstance(document, dict) else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        return {
+            "present": True,
+            "schema_version": payload.get("schema_version"),
+            "activity": bool(payload.get("activity")),
+            "checkin": bool(payload.get("checkin")),
+            "time": bool(payload.get("time")),
+            "eligibility": bool(payload.get("eligibility")),
+            "participation": bool(payload.get("participation")),
+            "source_facts": len(payload.get("source_facts") or []),
+            "derived_logic": len(payload.get("derived_logic") or []),
+            "test_cases": len(payload.get("test_cases") or []),
+            "atomic_action_plans": len(payload.get("atomic_action_plans") or []),
+        }
 
 
 __all__ = ["StructuredConversation", "StructuredConversationState"]

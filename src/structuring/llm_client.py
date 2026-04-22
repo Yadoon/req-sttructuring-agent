@@ -204,21 +204,13 @@ class LLMClient:
         full_prompt_log = ""
         for message in messages:
             full_prompt_log += f"[{message['role']}]\n{message['content']}\n\n"
+        cached_messages = self._apply_prompt_cache_markers(messages) if self._provider == "anthropic" else messages
 
         create_kwargs = {
             "model": self._model,
-            "messages": messages,
+            "messages": cached_messages,
             "temperature": temperature,
-            "tools": [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": tool_name,
-                        "description": tool_description,
-                        "parameters": tool_parameters,
-                    },
-                }
-            ],
+            "tools": self._build_tool_defs(tool_name, tool_description, tool_parameters),
             "tool_choice": {"type": "function", "function": {"name": tool_name}},
         }
         if max_tokens is not None:
@@ -286,6 +278,36 @@ class LLMClient:
             logger.error(error_msg)
             llm_logger.error(error_msg)
             raise
+
+    @staticmethod
+    def _apply_prompt_cache_markers(messages: list[dict]) -> list[dict]:
+        if not messages:
+            return messages
+        cached_messages = [dict(message) for message in messages]
+        first = cached_messages[0]
+        if first.get("role") == "system" and isinstance(first.get("content"), str):
+            first["content"] = [
+                {
+                    "type": "text",
+                    "text": first["content"],
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ]
+        return cached_messages
+
+    @staticmethod
+    def _build_tool_defs(tool_name: str, tool_description: str, tool_parameters: dict) -> list[dict]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool_name,
+                    "description": tool_description,
+                    "parameters": tool_parameters,
+                },
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
 
     def instructor_client(self):
         from instructor import from_openai

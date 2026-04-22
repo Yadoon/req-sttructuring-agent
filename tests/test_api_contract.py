@@ -71,8 +71,6 @@ def test_suggest_final_uses_api_envelope():
             "notes": [],
             "needs_confirmation": True,
             "suggestion_id": "sug_demo",
-            "llm_raw_response": "{}",
-            "llm_parse_error": None,
         }
 
         resp = client.post("/sessions/sess_suggest_contract/suggest-final")

@@ -180,8 +180,21 @@ def create_session(req: SessionCreateRequest):
     session_id = f"sess_{uuid4().hex[:12]}"
     convo = StructuredConversation(engine, config.get("structuring", {}).get("max_rounds", 100))
     session_store[session_id] = convo
+    logger.info(
+        "API create_session start: session_id={} text_len={}",
+        session_id,
+        len(req.text or ""),
+    )
     payload = convo.handle_input(req.text)
     _persist_session(session_id, convo)
+    logger.info(
+        "API create_session complete: session_id={} status={} document_summary={} pending_items={} round={}",
+        session_id,
+        payload.get("state").value if hasattr(payload.get("state"), "value") else str(payload.get("state")),
+        _document_summary(convo.document),
+        len(convo._coordinator.context.pending_items),
+        convo.round,
+    )
     return _session_response(session_id, payload, convo)
 
 
@@ -190,8 +203,25 @@ def send_session_message(session_id: str, req: SessionMessageRequest):
     convo = session_store.get(session_id)
     if convo is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    logger.info(
+        "API send_session_message start: session_id={} text_len={} stage_before={} document_summary_before={} pending_items_before={}",
+        session_id,
+        len(req.text or ""),
+        getattr(convo._coordinator.context, "stage", None),
+        _document_summary(convo.document),
+        len(convo._coordinator.context.pending_items),
+    )
     payload = convo.handle_input(req.text)
     _persist_session(session_id, convo)
+    logger.info(
+        "API send_session_message complete: session_id={} status={} stage_after={} document_summary_after={} pending_items_after={} round_after={}",
+        session_id,
+        payload.get("state").value if hasattr(payload.get("state"), "value") else str(payload.get("state")),
+        getattr(convo._coordinator.context, "stage", None),
+        _document_summary(convo.document),
+        len(convo._coordinator.context.pending_items),
+        convo.round,
+    )
     return _session_response(session_id, payload, convo)
 
 
@@ -276,6 +306,19 @@ def suggest_final(session_id: str, req: SuggestFinalRequest | None = None):
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
 
     payload = req or SuggestFinalRequest()
+    logger.info(
+        "API suggest_final start: session_id={} stage={} document_summary={} pending_items={} history={} legacy_draft={} scope={} strictness={} include_test_cases={} include_logic={}",
+        session_id,
+        getattr(convo._coordinator.context, "stage", None),
+        _document_summary(convo.document),
+        len(convo._coordinator.context.pending_items),
+        len(convo._coordinator.context.conversation_history),
+        getattr(convo._coordinator.context, "restored_from_legacy_draft", False),
+        payload.scope,
+        payload.strictness,
+        payload.include_test_cases,
+        payload.include_logic,
+    )
     try:
         result = engine.suggest_final(
             session=convo,
@@ -301,6 +344,13 @@ def suggest_final(session_id: str, req: SuggestFinalRequest | None = None):
             "llm_raw_response": result.get("llm_raw_response"),
             "llm_parse_error": result.get("llm_parse_error"),
         })
+        logger.info(
+            "API suggest_final complete: session_id={} suggestion_id={} current_document_summary={} suggested_document_summary={}",
+            session_id,
+            result.get("suggestion_id"),
+            _document_summary(result.get("current_document")),
+            _document_summary(result.get("suggested_document")),
+        )
     except Exception as e:
         logger.error(f"API suggest-final error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -313,6 +363,14 @@ def apply_suggestion(session_id: str, req: ApplySuggestionRequest):
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
     if req.suggested_document is None and req.suggestion_id is None:
         raise HTTPException(status_code=400, detail="suggested_document or suggestion_id is required")
+    logger.info(
+        "API apply_suggestion start: session_id={} stage={} document_summary={} suggestion_id_present={} suggested_document_present={}",
+        session_id,
+        getattr(convo._coordinator.context, "stage", None),
+        _document_summary(convo.document),
+        req.suggestion_id is not None,
+        req.suggested_document is not None,
+    )
 
     try:
         result = engine.apply_suggestion(
@@ -320,6 +378,7 @@ def apply_suggestion(session_id: str, req: ApplySuggestionRequest):
             suggested_document=req.suggested_document,
             suggestion_id=req.suggestion_id,
         )
+        _persist_session(session_id, convo)
         return _ok({
             "session_id": session_id,
             "status": result.get("status", "applied"),
@@ -331,10 +390,17 @@ def apply_suggestion(session_id: str, req: ApplySuggestionRequest):
             "llm_raw_response": result.get("llm_raw_response"),
             "llm_parse_error": result.get("llm_parse_error"),
         })
+        logger.info(
+            "API apply_suggestion complete: session_id={} status={} stage_after={} document_summary_after={}",
+            session_id,
+            result.get("status"),
+            result.get("current_stage"),
+            _document_summary(result.get("document")),
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.error(f"API apply-suggestion error: {e}")
+        logger.exception("API apply-suggestion error")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -368,6 +434,27 @@ def _conversation_payload(convo: StructuredConversation) -> dict:
         "llm_parse_error": getattr(convo, "llm_parse_error", None),
         "latest_suggestion_id": getattr(context, "latest_suggestion_id", None),
         "latest_suggestion": getattr(context, "latest_suggestion", None),
+    }
+
+
+def _document_summary(document) -> dict:
+    if document is None:
+        return {"present": False}
+    payload = document.model_dump(exclude_none=True) if hasattr(document, "model_dump") else document if isinstance(document, dict) else {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return {
+        "present": True,
+        "schema_version": payload.get("schema_version"),
+        "activity": bool(payload.get("activity")),
+        "checkin": bool(payload.get("checkin")),
+        "time": bool(payload.get("time")),
+        "eligibility": bool(payload.get("eligibility")),
+        "participation": bool(payload.get("participation")),
+        "source_facts": len(payload.get("source_facts") or []),
+        "derived_logic": len(payload.get("derived_logic") or []),
+        "test_cases": len(payload.get("test_cases") or []),
+        "atomic_action_plans": len(payload.get("atomic_action_plans") or []),
     }
 
 

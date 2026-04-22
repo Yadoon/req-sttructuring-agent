@@ -1,4 +1,4 @@
-import { requestJson } from "./api.js";
+﻿import { requestJson } from "./api.js";
 import { state } from "./state.js";
 import {
   applyDraft,
@@ -16,11 +16,9 @@ import {
   renderHistory,
   renderPendingItems,
   renderPayload,
-  renderSuggestionDiffSummary,
-  renderSuggestionRemainingGaps,
-  renderSuggestionPanel,
   renderSessionList,
 } from "./renderers.js";
+import { renderSuggestionComparePanel } from "./components/suggestionComparePanel.js";
 import { getSessionActionEntry, isSessionAction } from "./actions.js";
 
 const el = (id) => document.getElementById(id);
@@ -281,46 +279,43 @@ function renderResultModal(payload, meta) {
   const suggestedDocument = payload.suggested_document || null;
   const pendingItems = filterPendingItems(Array.isArray(payload.pending_items) ? payload.pending_items : []);
   const currentDocumentHtml = renderCurrentDocument(currentDocument, state.selectedPath);
-  const candidateDocumentHtml = suggestedDocument ? renderSuggestionPanel(payload, state.suggestionOnly) : `<div class="summary-note">?????? final?</div>`;
-  refs.resultModalTitle.textContent = meta?.candidate ? "???? ? ?? final" : "????";
+  const candidateDocumentHtml = suggestedDocument ? renderSuggestionComparePanel(payload, state.suggestionOnly) : `<div class="summary-note">暂无 final 建议</div>`;
+  refs.resultModalTitle.textContent = meta?.candidate ? "Suggested Final" : "Details";
   refs.resultModalBody.innerHTML = `
     <div class="modal-summary">
       <div class="result-summary-grid">
-        <div class="result-metric"><span>???</span><strong>${escapeHtml(String(meta?.completion ?? "-"))}%</strong></div>
-        <div class="result-metric"><span>???</span><strong>${meta?.canConfirm ? "?" : "?"}</strong></div>
-        <div class="result-metric"><span>???</span><strong>${escapeHtml(String(meta?.humanCount ?? 0))}</strong></div>
+        <div class="result-metric"><span>完成度</span><strong>${escapeHtml(String(meta?.completion ?? "-"))}%</strong></div>
+        <div class="result-metric"><span>可确认</span><strong>${meta?.canConfirm ? "是" : "否"}</strong></div>
+        <div class="result-metric"><span>待人工</span><strong>${escapeHtml(String(meta?.humanCount ?? 0))}</strong></div>
         <div class="result-metric"><span>pending</span><strong>${escapeHtml(String(meta?.pendingCount ?? 0))}</strong></div>
-        <div class="result-metric"><span>??</span><strong>${escapeHtml(String(meta?.conflictCount ?? 0))}</strong></div>
-        <div class="result-metric"><span>???</span><strong>${meta?.confidence === null || meta?.confidence === undefined ? "-" : escapeHtml(String(meta.confidence))}</strong></div>
+        <div class="result-metric"><span>冲突</span><strong>${escapeHtml(String(meta?.conflictCount ?? 0))}</strong></div>
+        <div class="result-metric"><span>置信度</span><strong>${meta?.confidence === null || meta?.confidence === undefined ? "-" : escapeHtml(String(meta.confidence))}</strong></div>
       </div>
     </div>
     <div class="modal-panel modal-panel-warning">
-      <div class="modal-panel-head"><h3>?????</h3><span>${escapeHtml(String(pendingItems.length))}</span></div>
-      <div class="summary-note">???????????????????????????</div>
+      <div class="modal-panel-head"><h3>待处理项</h3><span>${escapeHtml(String(pendingItems.length))}</span></div>
+      <div class="summary-note">这里展示当前文档中仍需要人工确认或补全的字段。</div>
       ${renderPendingItems(pendingItems, state.lastActionError)}
     </div>
     <div class="modal-nav">
-      <button type="button" class="ghost" data-modal-jump="current">????</button>
-      <button type="button" class="ghost" data-modal-jump="candidate">?? final</button>
-      <button type="button" class="ghost" data-modal-jump="diff">??</button>
-      <button type="button" class="ghost" data-modal-jump="gaps">??</button>
+      <button type="button" class="ghost" data-modal-jump="current">当前稿</button>
+      <button type="button" class="ghost" data-modal-jump="candidate">建议稿</button>
+      <button type="button" class="ghost" data-modal-jump="diff">差异</button>
+      <button type="button" class="ghost" data-modal-jump="gaps">缺口</button>
     </div>
     <section id="modal-current" class="modal-panel modal-panel-current">
-      <div class="modal-panel-head"><h3>????</h3><span>current_document</span></div>
+      <div class="modal-panel-head"><h3>当前稿</h3><span>current_document</span></div>
       ${currentDocumentHtml}
     </section>
     <section id="modal-candidate" class="modal-panel modal-panel-candidate">
-      <div class="modal-panel-head"><h3>?? final</h3><span>${suggestedDocument ? "suggested_document" : "????"}</span><span class="summary-pill">???</span></div>
+      <div class="modal-panel-head"><h3>建议稿</h3><span>${suggestedDocument ? "suggested_document" : "暂无建议"}</span><span class="summary-pill">final</span></div>
       ${candidateDocumentHtml}
     </section>
     <section id="modal-diff" class="modal-panel">
-      <div class="modal-panel-head"><h3>??</h3><span>${escapeHtml(String(Array.isArray(payload.diff_summary) ? payload.diff_summary.length : 0))}</span></div>
-      ${renderSuggestionDiffSummary(Array.isArray(payload.diff_summary) ? payload.diff_summary : [])}
+      <div class="modal-panel-head"><h3>差异</h3><span>${escapeHtml(String(Array.isArray(payload.diff_summary) ? payload.diff_summary.length : 0))}</span></div>
+      <div class="summary-note">Diff details are shown in the compare panel.</div>
     </section>
-    <section id="modal-gaps" class="modal-panel">
-      <div class="modal-panel-head"><h3>??</h3><span>${escapeHtml(String(Array.isArray(payload.remaining_gaps) ? payload.remaining_gaps.length : 0))}</span></div>
-      ${renderSuggestionRemainingGaps(Array.isArray(payload.remaining_gaps) ? payload.remaining_gaps : [])}
-    </section>
+    
   `;
   refs.resultModal.classList.toggle("show", state.resultModalOpen);
   refs.resultModal.setAttribute("aria-hidden", state.resultModalOpen ? "false" : "true");
@@ -515,6 +510,13 @@ function handleResultActionClick(event) {
       state.suggestionOnly = !state.suggestionOnly;
       saveUiState({ suggestionOnly: state.suggestionOnly });
       renderStructuredView(state.lastPayload);
+    } else if (suggestionAction.dataset.suggestionAction === "reject-suggestion") {
+      state.lastSuggestionId = null;
+      state.lastActionError = null;
+      state.suggestionOnly = false;
+      saveUiState({ suggestionOnly: state.suggestionOnly });
+      closeResultModal();
+      appendSystem("已拒绝补全。");
     }
     return;
   }
@@ -568,6 +570,7 @@ async function invokeSuggestion() {
     state.lastActionError = null;
     updateHeader(payload);
     renderStructuredView(payload);
+    openResultModal();
     appendSystem("已生成补全候选");
     upsertSessionSummary({
       sessionId: state.sessionId,
@@ -862,6 +865,7 @@ function bindEvents() {
     renderSessionCards();
   });
   refs.result.addEventListener("click", handleResultActionClick);
+  refs.resultModalBody?.addEventListener("click", handleResultActionClick);
   refs.toggleArchivedPanelBtn.addEventListener("click", () => {
     state.archivedPanelCollapsed = !state.archivedPanelCollapsed;
     saveUiState({ archivedPanelCollapsed: state.archivedPanelCollapsed });
@@ -921,3 +925,4 @@ function init() {
 }
 
 init();
+

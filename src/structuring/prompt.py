@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,6 +13,12 @@ from structuring.schema import AtomicActionPlanDraft, RequirementDraft
 
 class ExtractionToolResult(RequirementInitialResult):
     model_config = ConfigDict(extra="forbid")
+
+
+class SuggestionToolResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    suggested_document: dict
 
 
 def build_extraction_prompt(
@@ -48,11 +55,68 @@ def build_validation_prompt(context: PromptContext, candidate_json: dict) -> lis
 def build_extraction_tool_spec() -> dict:
     schema = ExtractionToolResult.model_json_schema()
     schema.pop("title", None)
+    required = set(schema.get("required", []))
+    required.update({"document", "pending_items"})
+    schema["required"] = sorted(required)
+    _tighten_requirement_draft_schema(
+        schema,
+        required_fields=[
+            "schema_version",
+            "metadata",
+            "activity",
+            "checkin",
+            "time",
+            "eligibility",
+            "participation",
+            "source_facts",
+            "pending_items",
+        ],
+    )
+    _tighten_required_fields(
+        schema,
+        {
+            "DraftMetadata": ["project_id"],
+            "ActivityInfoDraft": ["name"],
+            "CheckinInfoDraft": ["method"],
+            "TimeInfoDraft": ["start", "end"],
+            "SourceFactDraft": ["text"],
+        },
+    )
     return {
         "name": "extract_requirement",
         "description": "Extract a structured requirement document with pending item tracking.",
         "parameters": schema,
     }
+
+
+def _tighten_requirement_draft_schema(schema: dict, *, required_fields: list[str]) -> None:
+    if not isinstance(schema, dict):
+        return
+    if schema.get("title") == "RequirementDraft" and isinstance(schema.get("properties"), dict):
+        schema["required"] = list(required_fields)
+        return
+    for value in schema.values():
+        if isinstance(value, dict):
+            _tighten_requirement_draft_schema(value, required_fields=required_fields)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    _tighten_requirement_draft_schema(item, required_fields=required_fields)
+
+
+def _tighten_required_fields(schema: dict, required_map: dict[str, list[str]]) -> None:
+    if not isinstance(schema, dict):
+        return
+    title = schema.get("title")
+    if isinstance(title, str) and title in required_map and isinstance(schema.get("properties"), dict):
+        schema["required"] = list(required_map[title])
+    for value in schema.values():
+        if isinstance(value, dict):
+            _tighten_required_fields(value, required_map)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    _tighten_required_fields(item, required_map)
 
 
 def build_requirement_patch_tool_spec() -> dict:
@@ -75,8 +139,18 @@ def build_atomic_action_plan_tool_spec() -> dict:
     }
 
 
+def build_suggestion_tool_spec() -> dict:
+    schema = deepcopy(SuggestionToolResult.model_json_schema())
+    schema.pop("title", None)
+    return {
+        "name": "suggest_final_requirement",
+        "description": "Generate a complete candidate requirement document. Return only suggested_document; the backend completes and validates it.",
+        "parameters": schema,
+    }
+
+
 def build_suggestion_prompt(
-    document: dict,
+    current_document: dict,
     *,
     scope: str = "all",
     strictness: str = "balanced",
@@ -89,26 +163,21 @@ def build_suggestion_prompt(
     context = PromptContext(
         skill_name=skill_name or "generic",
         skill_spec={},
-        current_document=document,
+        current_document=current_document,
         pending_items=[],
         conversation_history=[],
         similar_cases=[],
     )
     system = [
-        "You are a final-schema completion engine.",
-        "Complete the provided draft document in one pass.",
-        "Do not ask follow-up questions.",
+        "You are a requirement completion engine.",
+        "Return only the tool call for suggest_final_requirement.",
+        "Do not ask questions.",
         "Do not invent facts.",
-        "Keep the output aligned with the existing final schema.",
-        "Use the provided draft document as the primary source of truth.",
-        "If a field is uncertain, keep it out of the main document and explain it in remaining_gaps.",
-        "Return only valid JSON.",
-        "Keep the response concise and schema-only.",
-        "Use short field values where possible.",
-        "Do not repeat the input document verbatim.",
-        "Limit test_cases to at most 5 items.",
-        "Limit atomic_action_plans to at most 3 items.",
-        "If a list is long, keep only the most important entries and summarize the rest in notes or remaining_gaps.",
+        "Do not return empty tool args.",
+        "Return a non-empty suggested_document.",
+        "Prefer the most complete valid candidate you can infer.",
+        "Use the draft as the source of truth.",
+        "Output must be valid JSON object shape.",
         f"scope: {scope}",
         f"strictness: {strictness}",
         f"include_test_cases: {include_test_cases}",
@@ -120,7 +189,7 @@ def build_suggestion_prompt(
         system.append(f"current_stage: {current_stage}")
 
     user_payload = {
-        "document": document,
+        "current_document": current_document,
         "scope": scope,
         "strictness": strictness,
         "include_test_cases": include_test_cases,
@@ -133,18 +202,7 @@ def build_suggestion_prompt(
 
     user = (
         "Complete the draft document into a final candidate.\n"
-        "Do not change confirmed facts unless the draft itself is inconsistent.\n"
-        "Keep the output schema-compatible with the provided draft.\n"
-        "Prefer concise labels and summaries over long prose.\n"
-        "Do not expand every field to maximal detail if the information is already clear.\n"
-        "Return JSON with the following top-level keys when possible:\n"
-        "- status\n"
-        "- suggested_document\n"
-        "- diff_summary\n"
-        "- remaining_gaps\n"
-        "- confidence\n"
-        "- notes\n"
-        "- assumptions\n\n"
+        "Return only a non-empty suggested_document JSON object.\n"
         f"{json.dumps(user_payload, ensure_ascii=False, indent=2)}"
     )
     return [{"role": "system", "content": "\n".join(system)}, {"role": "user", "content": user}]
@@ -427,6 +485,42 @@ def _normalize_pending_item(field: dict) -> dict:
     }
 
 
+def _tighten_object_schema(schema: dict) -> None:
+    if not isinstance(schema, dict):
+        return
+    defs = schema.get("$defs", {})
+    if isinstance(defs, dict):
+        for def_schema in defs.values():
+            if isinstance(def_schema, dict):
+                _tighten_schema_node(def_schema)
+    _tighten_schema_node(schema)
+
+
+def _tighten_schema_node(node: dict) -> None:
+    if not isinstance(node, dict):
+        return
+    properties = node.get("properties")
+    if isinstance(properties, dict):
+        required = node.setdefault("required", [])
+        if isinstance(required, list):
+            for key in properties:
+                if key not in required:
+                    required.append(key)
+        for prop_schema in properties.values():
+            if isinstance(prop_schema, dict):
+                if prop_schema.get("type") == "array" and "minItems" not in prop_schema:
+                    prop_schema["minItems"] = 0
+                _tighten_schema_node(prop_schema)
+    items = node.get("items")
+    if isinstance(items, dict):
+        _tighten_schema_node(items)
+    any_of = node.get("anyOf")
+    if isinstance(any_of, list):
+        for option in any_of:
+            if isinstance(option, dict):
+                _tighten_schema_node(option)
+
+
 __all__ = [
     "build_extraction_prompt",
     "build_extraction_prompt_legacy",
@@ -436,6 +530,7 @@ __all__ = [
     "build_requirement_patch_tool_spec",
     "build_atomic_action_plan_prompt",
     "build_atomic_action_plan_tool_spec",
+    "build_suggestion_tool_spec",
     "build_refine_prompt",
     "build_validation_prompt",
 ]

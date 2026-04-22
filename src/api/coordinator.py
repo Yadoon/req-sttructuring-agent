@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from loguru import logger
 from pydantic import ValidationError
 
 from api.errors import ConfirmationConflictError
@@ -29,6 +30,7 @@ class SharedContext:
     suggestion_cache: dict[str, dict] = field(default_factory=dict)
     latest_suggestion_id: str | None = None
     latest_suggestion: dict | None = None
+    restored_from_legacy_draft: bool = False
 
 
 class ConversationCoordinator:
@@ -48,11 +50,27 @@ class ConversationCoordinator:
         self.context.stage = stage
 
     def update_extraction(self, skill_name: str, document: RequirementDraft | RequirementDocument, extraction: ExtractionResult) -> None:
+        logger.info(
+            "Updating session context from extraction: session_id={} skill={} stage_before={} document_before={} document_after={} pending_items_after={}",
+            self.context.session_id,
+            skill_name,
+            self.context.stage,
+            self._document_summary(self.context.document),
+            self._document_summary(document),
+            len(extraction.pending_items),
+        )
         self.context.skill_name = skill_name
         self.context.document = document
         self.context.extraction = extraction
         self.set_stage(extraction.status.value)
         self.context.pending_items = self._derive_pending_items(skill_name, document, extraction.pending_items)
+        logger.info(
+            "Session context updated: session_id={} stage_after={} document_now={} pending_items_now={}",
+            self.context.session_id,
+            self.context.stage,
+            self._document_summary(self.context.document),
+            len(self.context.pending_items),
+        )
 
     def archive(self) -> None:
         self.context.archive_state = "archived"
@@ -99,6 +117,10 @@ class ConversationCoordinator:
                 "document is not confirmable yet",
                 details=[{"path": "document", "message": "no document available to confirm"}],
             )
+        placeholder_details = self._require_confirmable_test_case_fields(self.context.document)
+        if placeholder_details:
+            self._apply_blocked_details(placeholder_details, source="confirm_test")
+            raise ConfirmationConflictError("document is not confirmable yet", details=placeholder_details)
         try:
             self.context.document = materialize_requirement_document(self.context.document)
         except ValidationError as e:
@@ -119,6 +141,29 @@ class ConversationCoordinator:
             )
             for item in self.context.pending_items
         ]
+
+    def _require_confirmable_test_case_fields(self, document) -> list[dict]:
+        if not hasattr(document, "model_dump"):
+            return []
+        payload = document.model_dump(exclude_none=True)
+        test_cases = payload.get("test_cases")
+        if not isinstance(test_cases, list):
+            return []
+        details: list[dict] = []
+        for idx, case in enumerate(test_cases):
+            if not isinstance(case, dict):
+                continue
+            if case.get("title") in {"Auto-filled test case", None, ""}:
+                details.append({"path": f"test_cases[{idx}].title", "message": "title is required"})
+            if case.get("test_level") in {"ui", None, ""}:
+                details.append({"path": f"test_cases[{idx}].test_level", "message": "test_level is required"})
+            if case.get("priority") in {"P1", None, ""}:
+                details.append({"path": f"test_cases[{idx}].priority", "message": "priority is required"})
+            if case.get("type") in {"positive", None, ""}:
+                details.append({"path": f"test_cases[{idx}].type", "message": "type is required"})
+            if case.get("expected") in {"Auto-filled expected result", None, ""}:
+                details.append({"path": f"test_cases[{idx}].expected", "message": "expected is required"})
+        return details
 
     def reopen_test(self) -> None:
         self.context.archive_state = "open"
@@ -171,6 +216,27 @@ class ConversationCoordinator:
             conversation_history=[ConversationTurn(role="user", content=user_input)],
             similar_cases=self.context.similar_cases,
         )
+
+    @staticmethod
+    def _document_summary(document) -> dict:
+        if document is None:
+            return {"present": False}
+        payload = document.model_dump(exclude_none=True) if hasattr(document, "model_dump") else document if isinstance(document, dict) else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        return {
+            "present": True,
+            "schema_version": payload.get("schema_version"),
+            "activity": bool(payload.get("activity")),
+            "checkin": bool(payload.get("checkin")),
+            "time": bool(payload.get("time")),
+            "eligibility": bool(payload.get("eligibility")),
+            "participation": bool(payload.get("participation")),
+            "source_facts": len(payload.get("source_facts") or []),
+            "derived_logic": len(payload.get("derived_logic") or []),
+            "test_cases": len(payload.get("test_cases") or []),
+            "atomic_action_plans": len(payload.get("atomic_action_plans") or []),
+        }
 
     def _canonicalize_pending_path(self, path: str) -> str:
         if not path:

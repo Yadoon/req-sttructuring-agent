@@ -174,8 +174,10 @@ class TestStructuringEngine:
                 "source_facts": [{"text": "每月签到礼包"}],
                 "derived_logic": [{"name": "签到后发放奖励"}],
                 "test_cases": [{"title": "签到成功", "priority": "P1", "type": "positive"}],
+                "atomic_action_plans": [{"title": "签到后发奖", "case_id": "TC-001"}],
             }
         )
+        draft_payload = draft.model_dump()
 
         session = type(
             "Session",
@@ -200,6 +202,25 @@ class TestStructuringEngine:
             },
         )()
 
+        def _trace(_messages):
+            return type(
+                "Trace",
+                (),
+                    {
+                        "parsed": {
+                            "suggested_document": draft_payload,
+                            "diff_summary": [],
+                            "remaining_gaps": [],
+                            "confidence": 0.88,
+                            "notes": [],
+                        "assumptions": [],
+                    },
+                    "raw_response": "{}",
+                    "parse_error": None,
+                },
+            )()
+
+        engine._extract_json_trace = _trace
         result = engine.suggest_final(session=session)
 
         assert result["status"] == "suggested"
@@ -208,6 +229,7 @@ class TestStructuringEngine:
         assert result["suggested_document"]["source_facts"][0]["fact_id"].startswith("F-")
         assert result["suggested_document"]["derived_logic"][0]["logic_id"].startswith("L-")
         assert result["suggested_document"]["test_cases"][0]["case_id"].startswith("TC-")
+        assert result["suggested_document"]["atomic_action_plans"][0]["plan_id"].startswith("AP-")
         assert result["suggestion_id"].startswith("sug_")
 
     def test_apply_suggestion_merges_document(self, engine):
