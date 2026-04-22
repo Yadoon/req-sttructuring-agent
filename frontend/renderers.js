@@ -31,9 +31,9 @@ export function renderPendingItems(items, lastActionError) {
 }
 
 export function renderCurrentDocument(document, selectedPath = null) {
-  if (!document) return `<div class="summary-note">鏆傛棤 current_document銆?/div>`;
+  if (!document) return `<div class="summary-note">暂无 current_document/div>`;
   const tree = renderDocumentTree(document, selectedPath);
-  const json = `<details class="raw-details"><summary>鏌ョ湅鍘熷 JSON</summary><pre class="json-block">${escapeHtml(JSON.stringify(document, null, 2))}</pre></details>`;
+  const json = `<details class="raw-details"><summary>查看原始 JSON</summary><pre class="json-block">${escapeHtml(JSON.stringify(document, null, 2))}</pre></details>`;
   return `
     <div class="document-tree">${tree}</div>
     ${json}
@@ -102,10 +102,10 @@ export function renderSessionList(sessions, currentSessionId, { showArchived, ar
 export function renderActionButtons(stage) {
   const buttons = [];
   if (stage === "need_more_info" || stage === "draft_requirement") {
-    buttons.push(`<button type="button" data-session-action="confirm-requirement">确认需求button>`);
+    buttons.push(`<button type="button" data-session-action="confirm-requirement">确认需求`);
     buttons.push(`<button class="ghost" type="button" data-session-action="suggest-final">智能补全</button>`);
   } else if (stage === "confirm_requirement") {
-    buttons.push(`<button class="ghost" type="button" data-session-action="reopen-requirement">解锁需求button>`);
+    buttons.push(`<button class="ghost" type="button" data-session-action="reopen-requirement">解锁需求>`);
     buttons.push(`<button type="button" data-session-action="confirm-test">确认测试</button>`);
   } else if (stage === "draft_test") {
     buttons.push(`<button class="ghost" type="button" data-session-action="reopen-requirement">返回需求button>`);
