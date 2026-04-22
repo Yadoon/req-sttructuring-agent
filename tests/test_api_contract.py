@@ -126,6 +126,7 @@ def test_apply_suggestion_uses_api_envelope():
 def test_test_artifacts_query_uses_api_envelope():
     from tests.test_session_confirmation_api import _StubConversation
     from structuring.schema import RequirementDraft
+    from structuring.protocol import ExtractionResult
 
     session_store.clear()
     convo = _StubConversation()
@@ -289,3 +290,36 @@ def test_export_test_artifacts_uses_api_envelope(monkeypatch):
         assert payload["data"]["atomic_action_plans"][0]["case_id"] == "TC-001"
     finally:
         engine.export_test_artifacts = original
+
+
+def test_create_session_synthesizes_missing_document_and_continues(monkeypatch):
+    from structuring.schema import RequirementDraft
+    from structuring.protocol import ExtractionResult
+
+    original_process_structured = server.engine.process_structured
+    original_persist_session = server._persist_session
+    try:
+        server._persist_session = lambda *_args, **_kwargs: None
+        server.engine.process_structured = lambda _text: (
+            RequirementDraft.model_validate({"schema_version": "draft"}),
+            "generic",
+            ExtractionResult.model_validate(
+                server.engine._extractor._normalize_payload(
+                    server.engine._build_context("generic", {}, "test input", []),
+                    {"status": "need_more_info", "pending_items": [{"path": "time.start", "reason": "Need time"}], "confidence": 0.62, "notes": []},
+                    raw_response='{"status":"need_more_info"}',
+                    parse_error=None,
+                )
+            ),
+        )
+
+        resp = client.post("/sessions", json={"text": "test input"})
+
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["code"] == 0
+        assert payload["data"]["status"] == "need_more_info"
+        assert payload["data"]["document"]["schema_version"] == "draft"
+    finally:
+        server._persist_session = original_persist_session
+        server.engine.process_structured = original_process_structured

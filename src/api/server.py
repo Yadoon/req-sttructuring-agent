@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 from api.conversation_structured import StructuredConversation
-from api.errors import ConfirmationConflictError
+from api.errors import ConfirmationConflictError, LLMIncompleteOutputError
 from api.models import (
     AnalyzeRequest,
     ApiResponse,
@@ -83,6 +83,11 @@ session_store.update(load_all_sessions(session_data_dir, engine, config.get("str
 @app.exception_handler(ConfirmationConflictError)
 def handle_confirmation_conflict(_, exc: ConfirmationConflictError):
     return JSONResponse(status_code=200, content={"code": _map_conflict_code(exc.code), "message": exc.message, "data": {"details": exc.details}})
+
+
+@app.exception_handler(LLMIncompleteOutputError)
+def handle_llm_incomplete_output(_, exc: LLMIncompleteOutputError):
+    return JSONResponse(status_code=200, content={"code": API_LLM_INCOMPLETE_OUTPUT, "message": exc.message, "data": {"details": exc.details}})
 
 
 @app.exception_handler(HTTPException)
@@ -190,7 +195,14 @@ def create_session(req: SessionCreateRequest):
         session_id,
         len(req.text or ""),
     )
-    payload = convo.handle_input(req.text)
+    try:
+        payload = convo.handle_input(req.text)
+    except ValueError as e:
+        message = str(e)
+        if "LLM tool output incomplete" in message and "missing required fields document" in message:
+            logger.warning("API create_session incomplete LLM output: session_id={} error={}", session_id, message)
+            raise LLMIncompleteOutputError(message, details={"session_id": session_id, "stage": "create_session"}) from e
+        raise
     _persist_session(session_id, convo)
     logger.info(
         "API create_session complete: session_id={} status={} document_summary={} pending_items={} round={}",
@@ -216,7 +228,14 @@ def send_session_message(session_id: str, req: SessionMessageRequest):
         _document_summary(convo.document),
         len(convo._coordinator.context.pending_items),
     )
-    payload = convo.handle_input(req.text)
+    try:
+        payload = convo.handle_input(req.text)
+    except ValueError as e:
+        message = str(e)
+        if "LLM tool output incomplete" in message and "missing required fields document" in message:
+            logger.warning("API send_session_message incomplete LLM output: session_id={} error={}", session_id, message)
+            raise LLMIncompleteOutputError(message, details={"session_id": session_id, "stage": "send_session_message"}) from e
+        raise
     _persist_session(session_id, convo)
     logger.info(
         "API send_session_message complete: session_id={} status={} stage_after={} document_summary_after={} pending_items_after={} round_after={}",

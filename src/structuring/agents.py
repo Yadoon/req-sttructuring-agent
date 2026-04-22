@@ -103,7 +103,7 @@ class ExtractorAgent:
             payload,
             raw_response=raw_response,
             parse_error=parse_error,
-            strict_document=True,
+            strict_document=False,
         )
 
     def _normalize_patch_payload(

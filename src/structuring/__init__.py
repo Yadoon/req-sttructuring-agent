@@ -618,7 +618,7 @@ class StructuringEngine:
         if document is None:
             if strict_document:
                 missing_required.append("document")
-                document = None
+                document = RequirementDraft().model_dump()
             else:
                 document = self._build_document_from_flat(context)
         elif self._document_requires_draft_status(document):

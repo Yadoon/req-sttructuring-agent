@@ -55,6 +55,7 @@ def build_validation_prompt(context: PromptContext, candidate_json: dict) -> lis
 def build_extraction_tool_spec() -> dict:
     schema = ExtractionToolResult.model_json_schema()
     schema.pop("title", None)
+    schema["description"] = "Top-level result must always include document and pending_items."
     required = set(schema.get("required", []))
     required.update({"document", "pending_items"})
     schema["required"] = sorted(required)
@@ -122,6 +123,7 @@ def _tighten_required_fields(schema: dict, required_map: dict[str, list[str]]) -
 def build_requirement_patch_tool_spec() -> dict:
     schema = RequirementPatch.model_json_schema()
     schema.pop("title", None)
+    schema["description"] = "Top-level result must always include document and pending_items."
     return {
         "name": "patch_requirement",
         "description": "Return an incremental patch for the current requirement document.",
@@ -344,6 +346,10 @@ def _build_initial_extraction_system_prompt(context: PromptContext) -> str:
     return (
         "You are a structured requirement extractor.\n"
         "Task: materialize a complete requirement draft from the first response and keep the document usable as base context.\n"
+        "The document field is mandatory and must be present in every response.\n"
+        "The document field takes priority over pending_items: always return the best current draft in document first.\n"
+        "Even when information is sparse, return a minimally populated RequirementDraft in document.\n"
+        "Never omit document, never return pending_items-only output, and never replace document with notes.\n"
         "Do not invent information. Unknown content must be left blank or moved into pending_items.\n"
         "Return a full RequirementDraft document, not a patch.\n"
         "The first turn must include the document plus a small set of the most important pending_items.\n"
@@ -417,6 +423,9 @@ def _build_refine_system_prompt(context: PromptContext) -> str:
     return (
         "You are a structured requirement completer.\n"
         "Treat the current_document as the base state and return only an incremental patch.\n"
+        "The document field is mandatory and must be present in every response.\n"
+        "The document field takes priority over pending_items: always return the best current draft in document first.\n"
+        "Never omit document. The document field must always be present, even if the patch is small.\n"
         "Do not rewrite the whole document or reset previously confirmed fields.\n"
         "If information is still missing, return pending_items for the remaining gaps.\n"
         "If a new value conflicts with an existing stable value, keep the conflict explicit instead of overwriting silently.\n\n"
