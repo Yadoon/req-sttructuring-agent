@@ -21,11 +21,16 @@ from api.errors import ConfirmationConflictError
 from api.models import (
     AnalyzeRequest,
     ApiResponse,
+    AtomicActionPlanArtifactRow,
     ApplySuggestionRequest,
     EmptyActionRequest,
+    ExportTestArtifactsRequest,
+    GenerateTestPlansRequest,
     SessionCreateRequest,
     SessionMessageRequest,
     SuggestFinalRequest,
+    TestArtifactsQueryData,
+    TestCaseArtifactRow,
 )
 from api.session_persistence import load_all_sessions, save_session_payload, session_to_payload
 from ingestion.indexer import create_client, get_collection
@@ -401,6 +406,88 @@ def apply_suggestion(session_id: str, req: ApplySuggestionRequest):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.exception("API apply-suggestion error")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/sessions/{session_id}/test-artifacts", response_model=ApiResponse)
+def get_test_artifacts(session_id: str):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    document = convo.document
+    payload = document.model_dump(exclude_none=True) if hasattr(document, "model_dump") else {}
+    plans = [item for item in (payload.get("atomic_action_plans") or []) if isinstance(item, dict)]
+    plan_by_case_id = {str(plan.get("case_id")): plan for plan in plans if plan.get("case_id")}
+    test_cases = []
+    for case in payload.get("test_cases") or []:
+        if not isinstance(case, dict):
+            continue
+        plan = plan_by_case_id.get(str(case.get("case_id")))
+        test_cases.append(
+            {
+                "case_id": case.get("case_id"),
+                "title": case.get("title"),
+                "test_level": case.get("test_level"),
+                "priority": case.get("priority"),
+                "type": case.get("type"),
+                "plan_present": plan is not None,
+                "plan_id": plan.get("plan_id") if plan else None,
+                "plan_title": plan.get("title") if plan else None,
+            }
+        )
+    return _ok({
+        "session_id": session_id,
+        "status": getattr(convo._coordinator.context, "stage", "start"),
+        "document_summary": _document_summary(document),
+        "test_cases": test_cases,
+        "atomic_action_plans": plans,
+    })
+
+
+@app.post("/sessions/{session_id}/test-plans", response_model=ApiResponse)
+def generate_test_plans(session_id: str, req: GenerateTestPlansRequest):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    if not req.case_ids:
+        raise HTTPException(status_code=400, detail="case_ids is required")
+    logger.info(
+        "API generate_test_plans start: session_id={} stage={} case_ids={}",
+        session_id,
+        getattr(convo._coordinator.context, "stage", None),
+        req.case_ids,
+    )
+    try:
+        result = engine.generate_test_plans(session=convo, case_ids=req.case_ids)
+        _persist_session(session_id, convo)
+        return _ok({"session_id": session_id, **result})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("API generate_test_plans error")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/sessions/{session_id}/test-artifacts/export", response_model=ApiResponse)
+def export_test_artifacts(session_id: str, req: ExportTestArtifactsRequest):
+    convo = session_store.get(session_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    if not req.case_ids:
+        raise HTTPException(status_code=400, detail="case_ids is required")
+    logger.info(
+        "API export_test_artifacts start: session_id={} stage={} case_ids={}",
+        session_id,
+        getattr(convo._coordinator.context, "stage", None),
+        req.case_ids,
+    )
+    try:
+        result = engine.export_test_artifacts(session=convo, case_ids=req.case_ids)
+        return _ok({"session_id": session_id, **result})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("API export_test_artifacts error")
         raise HTTPException(status_code=500, detail=str(e))
 
 

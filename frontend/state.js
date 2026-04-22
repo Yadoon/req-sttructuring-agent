@@ -20,4 +20,8 @@ export const state = {
   suggestionOnly: false,
   resultExpanded: false,
   resultModalOpen: false,
+  testArtifactsModalOpen: false,
+  testArtifacts: null,
+  selectedTestCaseIds: [],
+  testArtifactsLoading: false,
 };

@@ -44,12 +44,19 @@ const refs = {
   loadingMask: el("loadingMask"),
   sendBtn: el("sendBtn"),
   refreshBtn: el("refreshBtn"),
+  testArtifactsBtn: el("testArtifactsBtn"),
   closeBtn: el("closeBtn"),
   newSessionBtn: el("newSessionBtn"),
   resultModal: el("resultModal"),
   resultModalBody: el("resultModalBody"),
   resultModalTitle: el("resultModalTitle"),
   closeResultModalBtn: el("closeResultModalBtn"),
+  testArtifactsModal: el("testArtifactsModal"),
+  testArtifactsModalBody: el("testArtifactsModalBody"),
+  closeTestArtifactsModalBtn: el("closeTestArtifactsModalBtn"),
+  refreshTestArtifactsBtn: el("refreshTestArtifactsBtn"),
+  generateTestPlansBtn: el("generateTestPlansBtn"),
+  exportTestArtifactsBtn: el("exportTestArtifactsBtn"),
 };
 
 const historyItems = [];
@@ -58,7 +65,7 @@ let lastDocumentPaths = [];
 
 function setLoading(isLoading, text = "加载中...") {
   state.loading = isLoading;
-  const buttons = [refs.sendBtn, refs.refreshBtn, refs.closeBtn, refs.newSessionBtn].filter(Boolean);
+  const buttons = [refs.sendBtn, refs.refreshBtn, refs.testArtifactsBtn, refs.closeBtn, refs.newSessionBtn].filter(Boolean);
   if (refs.loadingMask) {
     refs.loadingMask.classList.toggle("show", isLoading);
     const label = refs.loadingMask.querySelector(".loading-text");
@@ -165,6 +172,9 @@ function resetSessionView() {
   state.lastPayload = null;
   state.lastActionError = null;
   state.loading = false;
+  state.testArtifacts = null;
+  state.selectedTestCaseIds = [];
+  closeTestArtifactsModal();
   refs.messageText.value = "";
   historyItems.length = 0;
   refs.history.innerHTML = "";
@@ -321,6 +331,158 @@ function renderResultModal(payload, meta) {
   refs.resultModal.setAttribute("aria-hidden", state.resultModalOpen ? "false" : "true");
 }
 
+function renderTestArtifactsModal() {
+  if (!refs.testArtifactsModal || !refs.testArtifactsModalBody) return;
+  const payload = state.testArtifacts;
+  if (!payload) {
+    refs.testArtifactsModalBody.innerHTML = `
+      <div class="summary-note">还没有加载测试工件。点击“刷新”后会拉取当前会话的测试用例与测试计划。</div>
+    `;
+    refs.testArtifactsModal.classList.toggle("show", state.testArtifactsModalOpen);
+    refs.testArtifactsModal.setAttribute("aria-hidden", state.testArtifactsModalOpen ? "false" : "true");
+    return;
+  }
+  const cases = Array.isArray(payload.test_cases) ? payload.test_cases : [];
+  const plans = Array.isArray(payload.atomic_action_plans) ? payload.atomic_action_plans : [];
+  const planByCaseId = new Map(plans.filter(Boolean).map((item) => [String(item.case_id || ""), item]));
+  const selectedCount = state.selectedTestCaseIds.length;
+  const rows = cases.length
+    ? cases
+        .map((item) => {
+          const caseId = String(item.case_id || "");
+          const plan = planByCaseId.get(caseId);
+          const checked = state.selectedTestCaseIds.includes(caseId) ? "checked" : "";
+          return `
+            <tr class="${plan ? "has-plan" : "no-plan"}">
+              <td><input type="checkbox" data-test-case-select="${escapeHtml(caseId)}" ${checked} /></td>
+              <td>
+                <div class="table-title">${escapeHtml(item.title || "-")}</div>
+                <div class="table-subtle">${escapeHtml(caseId || "-")}</div>
+              </td>
+              <td>${escapeHtml(item.test_level || "-")}</td>
+              <td>${escapeHtml(item.priority || "-")}</td>
+              <td>${escapeHtml(item.type || "-")}</td>
+              <td>${plan ? `<span class="summary-pill summary-pill-matched">已有计划</span>` : `<span class="summary-pill summary-pill-underspecified">未生成</span>`}</td>
+              <td>${plan ? escapeHtml(plan.title || "-") : "-"}</td>
+            </tr>
+          `;
+        })
+        .join("")
+    : `<tr><td colspan="7"><div class="summary-note">当前会话还没有测试用例。</div></td></tr>`;
+  refs.testArtifactsModalBody.innerHTML = `
+    <div class="modal-summary">
+      <div class="result-summary-grid">
+        <div class="result-metric"><span>测试用例</span><strong>${escapeHtml(String(cases.length))}</strong></div>
+        <div class="result-metric"><span>测试计划</span><strong>${escapeHtml(String(plans.length))}</strong></div>
+        <div class="result-metric"><span>已勾选</span><strong>${escapeHtml(String(selectedCount))}</strong></div>
+        <div class="result-metric"><span>会话状态</span><strong>${escapeHtml(String(payload.status || "-"))}</strong></div>
+      </div>
+    </div>
+    <div class="table-toolbar">
+      <div class="summary-note">勾选测试用例后，可以补充测试计划或导出 JSON。表格会优先展示已有计划的用例状态。</div>
+    </div>
+    <div class="table-shell">
+      <table class="artifact-table">
+        <thead>
+          <tr>
+            <th></th>
+            <th>测试用例</th>
+            <th>级别</th>
+            <th>优先级</th>
+            <th>类型</th>
+            <th>计划状态</th>
+            <th>计划标题</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+  refs.testArtifactsModal.classList.toggle("show", state.testArtifactsModalOpen);
+  refs.testArtifactsModal.setAttribute("aria-hidden", state.testArtifactsModalOpen ? "false" : "true");
+}
+
+async function loadTestArtifacts() {
+  if (!state.sessionId) {
+    appendSystem("请先选择一个会话。");
+    return;
+  }
+  await withLoading("加载测试工件中...", async () => {
+    const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/test-artifacts`);
+    state.testArtifacts = payload;
+    const cases = Array.isArray(payload.test_cases) ? payload.test_cases : [];
+    const selected = new Set(state.selectedTestCaseIds);
+    state.selectedTestCaseIds = cases.filter((item) => selected.has(String(item.case_id || ""))).map((item) => String(item.case_id || ""));
+    state.testArtifactsLoading = false;
+    state.testArtifactsModalOpen = true;
+    renderTestArtifactsModal();
+  });
+}
+
+async function generateSelectedTestPlans() {
+  if (!state.sessionId) {
+    appendSystem("请先选择一个会话。");
+    return;
+  }
+  const caseIds = [...state.selectedTestCaseIds];
+  if (!caseIds.length) {
+    appendSystem("请先勾选要补充测试计划的测试用例。");
+    return;
+  }
+  await withLoading("补充测试计划中...", async () => {
+    const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/test-plans`, {
+      method: "POST",
+      body: JSON.stringify({ case_ids: caseIds }),
+    });
+    state.lastPayload = state.lastPayload || {};
+    state.testArtifacts = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/test-artifacts`);
+    state.selectedTestCaseIds = caseIds;
+    state.testArtifactsModalOpen = true;
+    renderTestArtifactsModal();
+    renderStructuredView(state.lastPayload);
+    appendSystem(`已补充 ${Array.isArray(payload.generated_case_ids) ? payload.generated_case_ids.length : 0} 个测试计划。`);
+  });
+}
+
+async function exportSelectedTestArtifacts() {
+  if (!state.sessionId) {
+    appendSystem("请先选择一个会话。");
+    return;
+  }
+  const caseIds = [...state.selectedTestCaseIds];
+  if (!caseIds.length) {
+    appendSystem("请先勾选要导出的测试用例。");
+    return;
+  }
+  await withLoading("导出测试工件中...", async () => {
+    const payload = await requestJson(`${state.apiBase}/sessions/${state.sessionId}/test-artifacts/export`, {
+      method: "POST",
+      body: JSON.stringify({ case_ids: caseIds }),
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${state.sessionId}-test-artifacts.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    appendSystem(`已导出 ${caseIds.length} 个测试用例的测试工件。`);
+  });
+}
+
+function openTestArtifactsModal() {
+  state.testArtifactsModalOpen = true;
+  renderTestArtifactsModal();
+}
+
+function closeTestArtifactsModal() {
+  state.testArtifactsModalOpen = false;
+  if (refs.testArtifactsModal) refs.testArtifactsModal.classList.remove("show");
+  if (refs.testArtifactsModal) refs.testArtifactsModal.setAttribute("aria-hidden", "true");
+}
+
 function handleResultModalClick(event) {
   const jumpTarget = event.target.closest("[data-modal-jump]");
   if (jumpTarget) {
@@ -331,6 +493,23 @@ function handleResultModalClick(event) {
   }
   if (event.target === refs.resultModal) {
     closeResultModal();
+  }
+}
+
+function handleTestArtifactsModalClick(event) {
+  const selectTarget = event.target.closest("[data-test-case-select]");
+  if (selectTarget) {
+    const caseId = String(selectTarget.dataset.testCaseSelect || "");
+    if (!caseId) return;
+    const next = new Set(state.selectedTestCaseIds);
+    if (selectTarget.checked) next.add(caseId);
+    else next.delete(caseId);
+    state.selectedTestCaseIds = [...next];
+    renderTestArtifactsModal();
+    return;
+  }
+  if (event.target === refs.testArtifactsModal) {
+    closeTestArtifactsModal();
   }
 }
 
@@ -838,6 +1017,9 @@ async function switchSession(sessionId) {
     replaceHistory(payload.history || []);
     appendSystem(`已切换到会话 ${sessionId}`);
     applyDraft(sessionId, refs);
+    state.testArtifacts = null;
+    state.selectedTestCaseIds = [];
+    closeTestArtifactsModal();
     renderSessionCards();
   });
 }
@@ -845,11 +1027,21 @@ async function switchSession(sessionId) {
 function bindEvents() {
   refs.sendBtn.addEventListener("click", () => sendMessage().catch((err) => appendSystem(err.message)));
   refs.refreshBtn.addEventListener("click", () => refreshSession().catch((err) => appendSystem(err.message)));
+  refs.testArtifactsBtn?.addEventListener("click", () => loadTestArtifacts().catch((err) => appendSystem(err.message)));
   refs.closeBtn.addEventListener("click", () => closeSession().catch((err) => appendSystem(err.message)));
   refs.newSessionBtn.addEventListener("click", () => resetSessionView());
   refs.closeResultModalBtn?.addEventListener("click", () => closeResultModal());
   refs.resultModal?.addEventListener("click", handleResultModalClick);
+  refs.closeTestArtifactsModalBtn?.addEventListener("click", () => closeTestArtifactsModal());
+  refs.testArtifactsModal?.addEventListener("click", handleTestArtifactsModalClick);
+  refs.refreshTestArtifactsBtn?.addEventListener("click", () => loadTestArtifacts().catch((err) => appendSystem(err.message)));
+  refs.generateTestPlansBtn?.addEventListener("click", () => generateSelectedTestPlans().catch((err) => appendSystem(err.message)));
+  refs.exportTestArtifactsBtn?.addEventListener("click", () => exportSelectedTestArtifacts().catch((err) => appendSystem(err.message)));
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.testArtifactsModalOpen) {
+      closeTestArtifactsModal();
+      return;
+    }
     if (event.key === "Escape" && state.resultModalOpen) {
       closeResultModal();
     }

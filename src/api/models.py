@@ -110,5 +110,42 @@ class ApplySuggestionData(BaseModel):
     llm_parse_error: str | None = None
 
 
+class GenerateTestPlansRequest(BaseModel):
+    case_ids: list[str] = Field(default_factory=list)
+
+
+class ExportTestArtifactsRequest(BaseModel):
+    case_ids: list[str] = Field(default_factory=list)
+
+
+class TestCaseArtifactRow(BaseModel):
+    case_id: str
+    title: str
+    test_level: str
+    priority: str
+    type: str
+    plan_present: bool = False
+    plan_id: str | None = None
+    plan_title: str | None = None
+
+
+class AtomicActionPlanArtifactRow(BaseModel):
+    plan_id: str
+    case_id: str | None = None
+    title: str
+    route_steps: list[dict] = Field(default_factory=list)
+    branch_rules: list[dict] = Field(default_factory=list)
+    fallback_steps: list[dict] = Field(default_factory=list)
+    expected_outcomes: list[str] = Field(default_factory=list)
+
+
+class TestArtifactsQueryData(BaseModel):
+    session_id: str
+    status: str
+    document_summary: dict
+    test_cases: list[TestCaseArtifactRow] = Field(default_factory=list)
+    atomic_action_plans: list[AtomicActionPlanArtifactRow] = Field(default_factory=list)
+
+
 class EmptyActionRequest(BaseModel):
     pass

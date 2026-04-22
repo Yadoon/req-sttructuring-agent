@@ -11,7 +11,7 @@ from uuid import uuid4
 from loguru import logger
 from pydantic import BaseModel, ValidationError
 
-from structuring.agents import ExtractorAgent
+from structuring.agents import AtomicActionPlannerAgent, ExtractorAgent
 from structuring.llm_client import LLMJSONTrace
 from structuring.prompt import (
     build_extraction_prompt,
@@ -39,6 +39,7 @@ class StructuringEngine:
         self._retriever = retriever
         self._ai = ai_client
         self._extractor = ExtractorAgent(ai_client)
+        self._atomic_action_planner = AtomicActionPlannerAgent(ai_client)
         cfg = config or {}
         self._max_rounds = cfg.get("max_rounds", 100)
 
@@ -353,6 +354,102 @@ class StructuringEngine:
             "notes": [f"applied suggestion {suggestion_id}"] if suggestion_id else [],
             "llm_raw_response": None,
             "llm_parse_error": None,
+        }
+
+    def generate_test_plans(self, *, session, case_ids: list[str]) -> dict:
+        context = getattr(getattr(session, "_coordinator", None), "context", None)
+        if context is None:
+            raise ValueError("session context not available")
+        document = getattr(context, "document", None)
+        if document is None:
+            raise ValueError("session document is required")
+        if not case_ids:
+            raise ValueError("case_ids is required")
+        if not hasattr(document, "model_dump"):
+            raise ValueError("session document is required")
+
+        payload = document.model_dump(exclude_none=True)
+        test_cases = payload.get("test_cases") or []
+        existing_plans = payload.get("atomic_action_plans") or []
+        case_by_id: dict[str, dict] = {}
+        for item in test_cases:
+            if isinstance(item, dict) and item.get("case_id"):
+                case_by_id[str(item["case_id"])] = item
+        plan_by_case_id: dict[str, dict] = {}
+        for plan in existing_plans:
+            if isinstance(plan, dict) and plan.get("case_id"):
+                plan_by_case_id[str(plan["case_id"])] = plan
+
+        generated_case_ids: list[str] = []
+        skipped_case_ids: list[str] = []
+        failed_case_ids: list[str] = []
+        generated_plans: list[dict] = []
+
+        for case_id in case_ids:
+            case = case_by_id.get(case_id)
+            if case is None:
+                failed_case_ids.append(case_id)
+                continue
+            if case_id in plan_by_case_id:
+                skipped_case_ids.append(case_id)
+                continue
+            try:
+                planner_context = PromptContext.model_validate(
+                    {
+                        "skill_name": getattr(context, "skill_name", None) or "generic",
+                        "skill_spec": {},
+                        "current_document": document,
+                        "pending_items": list(getattr(context, "pending_items", []) or []),
+                        "conversation_history": list(getattr(context, "conversation_history", []) or []),
+                        "similar_cases": list(getattr(context, "similar_cases", []) or []),
+                    }
+                )
+                plan = self._atomic_action_planner.plan(planner_context, case)
+                plan_payload = plan.model_dump(exclude_none=True)
+                generated_plans.append(plan_payload)
+                plan_by_case_id[case_id] = plan_payload
+                generated_case_ids.append(case_id)
+            except Exception as exc:
+                logger.exception("atomic action plan generation failed", case_id=case_id, session_id=getattr(context, "session_id", None))
+                failed_case_ids.append(case_id)
+
+        merged_plans = [plan for plan in existing_plans if isinstance(plan, dict)]
+        for plan in generated_plans:
+            merged_plans = [item for item in merged_plans if not (isinstance(item, dict) and item.get("case_id") == plan.get("case_id"))]
+            merged_plans.append(plan)
+
+        normalized_document = document.__class__.model_validate({**payload, "atomic_action_plans": merged_plans})
+        context.document = normalized_document
+        if hasattr(session, "_coordinator"):
+            session._coordinator.context.document = normalized_document
+        return {
+            "status": "updated" if generated_case_ids else "noop",
+            "generated_case_ids": generated_case_ids,
+            "skipped_case_ids": skipped_case_ids,
+            "failed_case_ids": failed_case_ids,
+            "atomic_action_plans": merged_plans,
+            "document_summary": self._document_summary(normalized_document),
+        }
+
+    def export_test_artifacts(self, *, session, case_ids: list[str]) -> dict:
+        context = getattr(getattr(session, "_coordinator", None), "context", None)
+        if context is None:
+            raise ValueError("session context not available")
+        document = getattr(context, "document", None)
+        if document is None:
+            raise ValueError("session document is required")
+        if not case_ids:
+            raise ValueError("case_ids is required")
+        payload = document.model_dump(exclude_none=True) if hasattr(document, "model_dump") else {}
+        test_cases = [item for item in (payload.get("test_cases") or []) if isinstance(item, dict) and item.get("case_id") in case_ids]
+        atomic_action_plans = [item for item in (payload.get("atomic_action_plans") or []) if isinstance(item, dict) and item.get("case_id") in case_ids]
+        skipped_case_ids = [case_id for case_id in case_ids if case_id not in {item.get("case_id") for item in atomic_action_plans}]
+        return {
+            "session_id": getattr(context, "session_id", None),
+            "exported_at": datetime.now(timezone.utc).astimezone().isoformat(),
+            "test_cases": test_cases,
+            "atomic_action_plans": atomic_action_plans,
+            "skipped_case_ids": skipped_case_ids,
         }
 
     def _load_suggested_document(

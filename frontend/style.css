@@ -685,11 +685,22 @@ button:disabled {
   overflow: hidden;
 }
 
+.modal-card-wide {
+  width: min(1280px, 100%);
+}
+
 .modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.modal-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 .modal-head h2 {
@@ -702,6 +713,76 @@ button:disabled {
   display: grid;
   gap: 14px;
   padding-right: 4px;
+}
+
+.table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.table-shell {
+  overflow: auto;
+  border-radius: 18px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(7, 12, 24, 0.72);
+}
+
+.artifact-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 980px;
+}
+
+.artifact-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: rgba(15, 23, 42, 0.96);
+  color: var(--muted);
+  text-align: left;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 14px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.artifact-table tbody td {
+  padding: 14px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  vertical-align: top;
+  color: var(--text);
+}
+
+.artifact-table tbody tr:hover {
+  background: rgba(103, 214, 195, 0.04);
+}
+
+.artifact-table tbody tr.has-plan {
+  background: rgba(103, 214, 195, 0.03);
+}
+
+.artifact-table tbody tr.no-plan {
+  background: rgba(255, 193, 92, 0.03);
+}
+
+.artifact-table input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.table-title {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.table-subtle {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .modal-summary {

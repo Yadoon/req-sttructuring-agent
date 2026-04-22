@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+import api.server as server
 from api.server import ApiResponse, app, engine, session_store
 
 
@@ -92,7 +93,9 @@ def test_apply_suggestion_uses_api_envelope():
     session_store["sess_apply_contract"] = convo
 
     original = engine.apply_suggestion
+    persist_original = server._persist_session
     try:
+        server._persist_session = lambda *_args, **_kwargs: None
         engine.apply_suggestion = lambda **_kwargs: {
             "session_id": "sess_apply_contract",
             "status": "applied",
@@ -117,3 +120,172 @@ def test_apply_suggestion_uses_api_envelope():
         assert payload["data"]["document"]["schema_version"] == "draft"
     finally:
         engine.apply_suggestion = original
+        server._persist_session = persist_original
+
+
+def test_test_artifacts_query_uses_api_envelope():
+    from tests.test_session_confirmation_api import _StubConversation
+    from structuring.schema import RequirementDraft
+
+    session_store.clear()
+    convo = _StubConversation()
+    convo.document = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "每月签到礼包"},
+            "source_facts": [],
+            "derived_logic": [],
+            "test_cases": [
+                {
+                    "case_id": "TC-001",
+                    "title": "签到成功",
+                    "test_level": "ui",
+                    "priority": "P1",
+                    "type": "positive",
+                }
+            ],
+            "atomic_action_plans": [],
+        }
+    )
+    session_store["sess_artifacts"] = convo
+
+    resp = client.get("/sessions/sess_artifacts/test-artifacts")
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["code"] == 0
+    assert payload["data"]["session_id"] == "sess_artifacts"
+    assert payload["data"]["test_cases"][0]["case_id"] == "TC-001"
+    assert payload["data"]["test_cases"][0]["plan_present"] is False
+
+
+def test_generate_test_plans_uses_api_envelope(monkeypatch):
+    from tests.test_session_confirmation_api import _StubConversation
+    from structuring.schema import RequirementDraft
+
+    session_store.clear()
+    convo = _StubConversation()
+    convo.document = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "每月签到礼包"},
+            "source_facts": [],
+            "derived_logic": [],
+            "test_cases": [
+                {
+                    "case_id": "TC-001",
+                    "title": "签到成功",
+                    "test_level": "ui",
+                    "priority": "P1",
+                    "type": "positive",
+                }
+            ],
+            "atomic_action_plans": [],
+        }
+    )
+    session_store["sess_plan"] = convo
+
+    original = engine.generate_test_plans
+    persist_original = server._persist_session
+    try:
+        server._persist_session = lambda *_args, **_kwargs: None
+        engine.generate_test_plans = lambda **_kwargs: {
+            "status": "updated",
+            "generated_case_ids": ["TC-001"],
+            "skipped_case_ids": [],
+            "failed_case_ids": [],
+            "atomic_action_plans": [
+                {
+                    "plan_id": "AP-001",
+                    "case_id": "TC-001",
+                    "title": "签到成功 execution path",
+                    "route_steps": [],
+                    "branch_rules": [],
+                    "fallback_steps": [],
+                    "expected_outcomes": [],
+                }
+            ],
+            "document_summary": {"present": True, "atomic_action_plans": 1},
+        }
+
+        resp = client.post("/sessions/sess_plan/test-plans", json={"case_ids": ["TC-001"]})
+
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["code"] == 0
+        assert payload["data"]["generated_case_ids"] == ["TC-001"]
+        assert payload["data"]["atomic_action_plans"][0]["case_id"] == "TC-001"
+    finally:
+        engine.generate_test_plans = original
+        server._persist_session = persist_original
+
+
+def test_export_test_artifacts_uses_api_envelope(monkeypatch):
+    from tests.test_session_confirmation_api import _StubConversation
+    from structuring.schema import RequirementDraft
+
+    session_store.clear()
+    convo = _StubConversation()
+    convo.document = RequirementDraft.model_validate(
+        {
+            "schema_version": "draft",
+            "activity": {"name": "每月签到礼包"},
+            "source_facts": [],
+            "derived_logic": [],
+            "test_cases": [
+                {
+                    "case_id": "TC-001",
+                    "title": "签到成功",
+                    "test_level": "ui",
+                    "priority": "P1",
+                    "type": "positive",
+                }
+            ],
+            "atomic_action_plans": [
+                {
+                    "plan_id": "AP-001",
+                    "case_id": "TC-001",
+                    "title": "签到成功 execution path",
+                    "route_steps": [],
+                    "branch_rules": [],
+                    "fallback_steps": [],
+                    "expected_outcomes": [],
+                }
+            ],
+        }
+    )
+    session_store["sess_export"] = convo
+
+    original = engine.export_test_artifacts
+    try:
+        engine.export_test_artifacts = lambda **_kwargs: {
+            "session_id": "sess_export",
+            "exported_at": "2026-04-22T14:00:00+08:00",
+            "test_cases": [
+                {
+                    "case_id": "TC-001",
+                    "title": "签到成功",
+                    "test_level": "ui",
+                    "priority": "P1",
+                    "type": "positive",
+                }
+            ],
+            "atomic_action_plans": [
+                {
+                    "plan_id": "AP-001",
+                    "case_id": "TC-001",
+                    "title": "签到成功 execution path",
+                }
+            ],
+            "skipped_case_ids": [],
+        }
+
+        resp = client.post("/sessions/sess_export/test-artifacts/export", json={"case_ids": ["TC-001"]})
+
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["code"] == 0
+        assert payload["data"]["test_cases"][0]["case_id"] == "TC-001"
+        assert payload["data"]["atomic_action_plans"][0]["case_id"] == "TC-001"
+    finally:
+        engine.export_test_artifacts = original
