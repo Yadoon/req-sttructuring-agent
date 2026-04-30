@@ -92,6 +92,9 @@ class LLMClient:
         }
         if max_tokens is not None:
             create_kwargs["max_tokens"] = max_tokens
+        thinking_body = self._thinking_extra_body()
+        if thinking_body is not None:
+            create_kwargs["extra_body"] = thinking_body
         if self._supports_structured_outputs and getattr(self, "_structured_output_mode", "json_object") == "json_object":
             create_kwargs["response_format"] = {"type": "json_object"}
 
@@ -127,6 +130,7 @@ class LLMClient:
                         messages=messages,
                         temperature=temperature,
                         max_tokens=max_tokens,
+                        **({"extra_body": thinking_body} if thinking_body is not None else {}),
                     )
                     duration_ms = round((time.time() - start_time) * 1000, 2)
                     content = response.choices[0].message.content or ""
@@ -211,10 +215,13 @@ class LLMClient:
             "messages": cached_messages,
             "temperature": temperature,
             "tools": self._build_tool_defs(tool_name, tool_description, tool_parameters),
-            "tool_choice": {"type": "function", "function": {"name": tool_name}},
+            "tool_choice": self._tool_choice_value(tool_name),
         }
         if max_tokens is not None:
             create_kwargs["max_tokens"] = max_tokens
+        thinking_body = self._thinking_extra_body()
+        if thinking_body is not None:
+            create_kwargs["extra_body"] = thinking_body
         logger.info(
             "LLM tool route using tool schema: "
             f"model={self._model} provider={self._provider} mode={self._structured_output_mode} "
@@ -423,6 +430,18 @@ class LLMClient:
             "qwen": "qwen",
         }
         return aliases.get(provider, provider)
+
+    def _thinking_extra_body(self) -> dict | None:
+        model = getattr(self, "_model", "")
+        if isinstance(model, str) and model.startswith("glm-"):
+            return {"thinking": {"type": "disabled"}}
+        return None
+
+    def _tool_choice_value(self, tool_name: str) -> dict | str:
+        model = getattr(self, "_model", "")
+        if isinstance(model, str) and model.startswith("glm-"):
+            return "auto"
+        return {"type": "function", "function": {"name": tool_name}}
 
 
 __all__ = ["LLMClient", "LLMJSONTrace"]

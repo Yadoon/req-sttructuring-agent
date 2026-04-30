@@ -181,3 +181,72 @@ def test_chat_with_tool_marks_system_prefix_cacheable_for_anthropic(monkeypatch)
     assert captured["messages"][1]["content"] == "dynamic payload"
     assert captured["tools"][0]["cache_control"] == {"type": "ephemeral"}
     assert trace.parsed["suggested_document"]["schema_version"] == "draft"
+
+
+def test_chat_disables_thinking_for_glm_models(monkeypatch):
+    client = object.__new__(LLMClient)
+    client._model = "glm-5"
+    client._supports_structured_outputs = True
+    client._structured_output_mode = "json_object"
+
+    captured = {}
+
+    class DummyUsage:
+        prompt_tokens = 1
+        completion_tokens = 2
+
+    class DummyResp:
+        usage = DummyUsage()
+        choices = [type("Choice", (), {"message": type("Msg", (), {"content": '{"ok": true}'})()})()]
+
+    def fake_create(**kwargs):
+        captured.update(kwargs)
+        return DummyResp()
+
+    client._client = type("DummyClient", (), {"chat": type("Chat", (), {"completions": type("Completions", (), {"create": staticmethod(fake_create)})()})()})()
+
+    result = client.chat([{"role": "user", "content": "hello"}], temperature=0.2)
+
+    assert captured["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert result == '{"ok": true}'
+
+
+def test_chat_with_tool_uses_auto_tool_choice_for_glm_models(monkeypatch):
+    client = object.__new__(LLMClient)
+    client._model = "glm-5"
+    client._provider = "openai"
+    client._supports_structured_outputs = True
+    client._structured_output_mode = "tool_use"
+
+    captured = {}
+
+    class DummyUsage:
+        prompt_tokens = 10
+        completion_tokens = 3
+
+    class DummyMsg:
+        content = None
+        tool_calls = [type("ToolCall", (), {"function": type("Fn", (), {"name": "extract_requirement", "arguments": '{"status":"complete"}'})()})()]
+
+    class DummyResp:
+        usage = DummyUsage()
+        choices = [type("Choice", (), {"message": DummyMsg()})()]
+
+    def fake_create(**kwargs):
+        captured.update(kwargs)
+        return DummyResp()
+
+    client._client = type("DummyClient", (), {"chat": type("Chat", (), {"completions": type("Completions", (), {"create": staticmethod(fake_create)})()})()})()
+
+    trace = client.chat_with_tool(
+        [{"role": "user", "content": "hello"}],
+        tool_name="extract_requirement",
+        tool_description="desc",
+        tool_parameters={"type": "object", "properties": {}, "required": []},
+        temperature=0.1,
+        max_tokens=128,
+    )
+
+    assert captured["tool_choice"] == "auto"
+    assert captured["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert trace.parsed["status"] == "complete"

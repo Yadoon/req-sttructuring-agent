@@ -10,7 +10,7 @@ ai:
       base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
     anthropic:
       api_key: "${ANTHROPIC_API_KEY}"
-      model: "claude-sonnet-4-6@default"
+      model: "glm-5"
       base_url: "https://aicoding.dobest.com/v1"
     openai:
       api_key: "${OPENAI_API_KEY}"
